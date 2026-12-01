@@ -77,7 +77,7 @@ CONFIG_PATH = SCRIPT_DIR / "repos.json"
 DATA_DIR = SCRIPT_DIR / "repos"
 UI_FILE = SCRIPT_DIR / "ui.html"
 REPORT_NAME = "install-report.md"
-VERSION = "0.1.2"
+VERSION = "0.2.0"
 USER_AGENT = "Typora-Themes-Manager/%s (local; Python-urllib)" % VERSION
 DEFAULT_PORT = 17888
 
