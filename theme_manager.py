@@ -11,8 +11,9 @@ Typora 主题仓库（在 repos.json 中注册即可，添加新仓库时自动�
      （保留最新 N 个，默认 2）。以上全部失败时可用 match 手动匹配本地文件建立结构；
      手动匹配成功的仓库带 manual_matched 标记，其安装/更新/卸载/备份改走基于
      tracked 记录的特化流程（未自定义文件才更新、范围严格按记录、不模式外扩）
-  2. 简易安全检查（zip-slip / CRC / 脚本逐行规则审查；bat/cmd 按约定不做内容分析，
-     因为本工具不执行它们）
+  2. 简易安全检查：完整性(zip-slip / CRC)校验；**只读本次会安装的文件**（其余条目只
+     计数、不读内容，不替永不写入的资源打扰用户）。安装集里 CSS/SVG 静态提取远程主机
+     （含远程字体），其余文本检查联网等不安全行为；命中都在任何写入之前暂停并弹窗确认
   3. 与本地基准清单（仅文件路径，不含大小/时间）比对；结构不一致（主题改名/增删文件）
      时直接取消安装，报告差异，由用户显式确认后才能以新清单继续
   4. 选择性安装：仅把主题 CSS 写入 Typora 主题目录根、资源目录(字体等)就位，
@@ -40,7 +41,7 @@ Typora 主题仓库（在 repos.json 中注册即可，添加新仓库时自动�
   python theme_manager.py themes-dir                             # 显示主题目录
 
 退出码: 0=成功  1=下载/查询失败  2=安全检查不通过  3=安装失败  4=文件清单不一致
-        5=暂停等待CSS远程主机确认(未做任何改动)
+        5=暂停等待确认(CSS 远程主机 / 其他文件不安全行为；未做任何改动)
 """
 
 import argparse
@@ -77,6 +78,11 @@ VERSION = "0.1.2"
 USER_AGENT = "Typora-Themes-Manager/%s (local; Python-urllib)" % VERSION
 DEFAULT_PORT = 17888
 
+# 全局设置默认值：keep_zips=保留的历史压缩包数；scan_scope=安全检查范围
+#   themes（默认）= 只读会安装的主题文件；all = 整包扫描（含演示页/脚本，命中会提示）
+DEFAULT_SETTINGS = {"keep_zips": 2, "scan_scope": "themes"}
+SCAN_SCOPES = ("themes", "all")
+
 # 网络超时(秒)：收紧失败反馈；下载大文件单独放宽
 API_TIMEOUT = 12
 REDIRECT_TIMEOUT = 15
@@ -92,13 +98,72 @@ EXIT_MANIFEST = 4
 # 让脚本化调用能区分「内容有恶意」与「等待用户确认外联」
 EXIT_CONFIRM = 5
 
-SEV_ORDER = {"BLOCK": 0, "WARN": 1, "INFO": 2}
+# BLOCK = 结构性/完整性问题（压缩包损坏、路径穿越），不能靠用户确认跳过；
+# CONFIRM = 检测到不安全行为，安装前弹窗由用户选择「安全安装/升级」或「取消」
+SEV_ORDER = {"BLOCK": 0, "CONFIRM": 1}
 
-# 需要逐行深扫的脚本类扩展名（.bat/.cmd 除外——本工具不执行它们，按约定不做内容分析）
-SCRIPT_EXTS = {".ps1", ".sh", ".vbs", ".js", ".jse", ".wsf", ".hta", ".py"}
-SKIPPED_EXTS = {".bat", ".cmd"}
-PE_EXTS = {".exe", ".dll", ".scr", ".pif", ".com", ".msi", ".jar", ".lnk"}
+# ---- 安装包文件分类（安全检查口径）----
+# 白名单：已知类型，本工具**从不解压、不安装、不执行**它们，内容再危险也影响不到
+# 本机，因此不读内容、不扫描，只统计数量并在报告里提醒。脚本（各平台常见后缀）、
+# 可执行文件和纯文档/元数据都属此类。
+WHITELIST_EXTS = {
+    # 脚本
+    ".bat", ".cmd", ".btm", ".sh", ".bash", ".zsh", ".fish", ".ksh", ".csh",
+    ".command", ".ps1", ".psm1", ".psd1", ".ps1xml", ".powershell", ".vbs", ".vbe",
+    ".wsh", ".wsf", ".hta", ".js", ".jse", ".mjs", ".cjs", ".py", ".pyw",
+    ".rb", ".pl", ".pm", ".php", ".lua", ".tcl", ".applescript", ".scpt",
+    ".ahk", ".au3", ".nsi", ".inf", ".reg",
+    # 可执行文件 / 安装包
+    ".exe", ".dll", ".scr", ".pif", ".com", ".msi", ".msix", ".appx", ".jar",
+    ".lnk", ".so", ".dylib", ".dmg", ".pkg", ".deb", ".rpm", ".apk",
+    # 文档 / 元数据（不参与安装，Typora 也不会加载）
+    ".md", ".markdown", ".mdown", ".txt", ".text", ".rst", ".adoc",
+    ".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".properties",
+    ".csv", ".tsv", ".lock",
+}
+# 白名单文件名：无扩展名的说明性文件（许可证正文常含协议 URL，扫它会白弹窗）
+WHITELIST_NAMES = {
+    "license", "licence", "license.txt", "licence.txt", "notice", "copying",
+    "readme", "changelog", "changes", "authors", "contributors", "makefile",
+    "dockerfile", ".gitignore", ".gitattributes", ".editorconfig",
+}
+
 FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2"}
+# 资源文件：随主题安装的静态资源（字体 / 图片 / 音视频），二进制，不做内容检查。
+# .svg 例外：它是文本且会被安装，单独走下面的 markup_remote_hosts 查外部主机。
+ASSET_EXTS = FONT_EXTS | {
+    ".eot", ".ttc", ".otc", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico",
+    ".bmp", ".avif", ".tif", ".tiff", ".mp3", ".wav", ".ogg", ".m4a", ".mp4",
+    ".webm",
+}
+# **真正允许写入主题目录**的扩展名（资源位）。assets_dirs 的模式匹配（fnmatch 的 * 跨
+# 目录）可能覆盖到脚本/文档，因此安装集必须按类型再过滤一次：白名单类型即使躺在资源
+# 目录里也绝不落盘（.css 允许——主题资源目录里可能有被 @import 的嵌套样式表）。
+ASSET_INSTALL_EXTS = ASSET_EXTS | {".css", ".svg"}
+
+# 「其他文件」（白名单 / CSS / 资源之外）的内容检查：命中即视为存在不安全行为
+# （联网等），安装前弹窗让用户选择。只匹配行为本身，不推断文件用途。
+# (正则, 消息键) —— 消息键在 MESSAGES 里以 unsafe_* 命名
+UNSAFE_RULES = [
+    (r"https?://|ftp://|wss?://", "unsafe_net_url"),
+    (r"\b(curl|wget)\b", "unsafe_download"),
+    (r"Invoke-WebRequest|Invoke-RestMethod|Net\.WebClient|DownloadFile|UploadFile|Start-BitsTransfer",
+     "unsafe_net_cmd"),
+    # 裸 IP：前后不能再接 词字符/点，避免把 1.2.3.4.5 这类版本号当 IP
+    (r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])", "unsafe_ip"),
+]
+# 「其他文件」单文件最大检查字节数：更大或二进制内容只计数、不读取（防拖慢安装）
+UNSAFE_SCAN_MAX_BYTES = 2 * 1024 * 1024
+# 弹窗里最多展示的命中条数（完整清单始终在报告里）；超出时前端提示总数
+UNSAFE_MODAL_MAX = 30
+# 只作命名空间标识、不会真正发起请求的 URI（SVG/XML 几乎每个文件都有）。
+# 匹配前先从行内剔除，否则每个 .svg 都会被误报为「联网」。
+UNSAFE_BENIGN_URI_RE = re.compile(
+    r"https?://(?:www\.)?(?:w3\.org|ns\.adobe\.com|purl\.org|inkscape\.org/namespaces|"
+    r"sodipodi\.sourceforge\.net|schemas\.microsoft\.com|schemas\.openxmlformats\.org)/",
+    re.IGNORECASE)
+# SVG 等标记语言资源里的 URL（绝对或协议相对，与 CSS 侧口径一致）
+MARKUP_URL_RE = re.compile(r"(?:https?:)?//[^\s\"'<>)]+", re.IGNORECASE)
 # 位于主题目录根但不算主题的 css（Typora 自定义机制文件）
 ROOT_DOC_CSS = {"github.user.css", "base.user.css"}
 
@@ -113,42 +178,6 @@ UNSUPPORTED_ARCHIVE_EXTS = (".7z", ".rar", ".zst", ".tar.zst", ".lz", ".lzma",
                             ".gz", ".bz2", ".xz")
 # 手动匹配单次上传的大小上限（字节）
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
-
-# (正则, 等级, 消息键) —— 逐行匹配脚本内容；BLOCK 任何一条命中即拦截安装。
-# 第三列是 MESSAGES 的键，展示时经 t() 翻译
-SCRIPT_RULES = [
-    # 联网 / 上传类
-    (r"\b(curl|wget)\b", "BLOCK", "sec_rule_curl"),
-    (r"\bpowershell\b|\bpwsh\b", "BLOCK", "sec_rule_powershell"),
-    (r"\bmshta\b|\bbitsadmin\b|\bcertutil\b", "BLOCK", "sec_rule_sys_tools"),
-    (r"Invoke-WebRequest|Invoke-RestMethod|Net\.WebClient|DownloadFile|UploadFile|Start-BitsTransfer",
-     "BLOCK", "sec_rule_net_cmd"),
-    (r"\b(ftp|scp|sftp|ssh|netcat)\b", "BLOCK", "sec_rule_remote"),
-    (r"https?://", "BLOCK", "sec_rule_url"),
-    (r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "BLOCK", "sec_rule_ip"),
-    # 混淆 / 编码载荷
-    (r"-EncodedCommand|FromBase64String|\b-certutil\b|-decode\b|base64\s+(-d|--decode)\b",
-     "BLOCK", "sec_rule_base64"),
-    # 持久化 / 账户 / 系统配置
-    (r"reg\s+add\b.*?(Run|RunOnce)\b", "BLOCK", "sec_rule_autorun"),
-    (r"schtasks\b.*(/create|/Create)|\bsc\s+create\b|New-ScheduledTask|New-Service\b",
-     "BLOCK", "sec_rule_persist"),
-    (r"\bnet\s+(user|localgroup)\b", "BLOCK", "sec_rule_accounts"),
-    (r"\bnetsh\b", "BLOCK", "sec_rule_netsh"),
-    (r"reg\s+save\b|\bprocdump\b|\bmimikatz\b|\blsass\b", "BLOCK", "sec_rule_creds"),
-    (r"\b(format|diskpart|vssadmin|bcdedit|chkdsk)\b", "BLOCK", "sec_rule_disk"),
-    (r"\bshutdown\b", "BLOCK", "sec_rule_shutdown"),
-    # 全盘枚举 / 信息收集类（记录但不拦截）
-    (r"\bfor\s+/r\b|\bdir\b[^&|]*\s/s\b|\btree\b\s+/f|\bwmic\b|Get-ChildItem\b.*-Recurse|Get-PSDrive|LogicalDisk",
-     "WARN", "sec_rule_enum"),
-    (r"\b(netstat|ipconfig|whoami|tasklist|systeminfo|arp)\b", "WARN", "sec_rule_sysinfo"),
-    (r"\breg\s+(add|delete|query|import)\b", "WARN", "sec_rule_registry"),
-    (r"\bosascript\b", "WARN", "sec_rule_osascript"),
-]
-
-# 删除类指令：目标限定在主题目录内视为安装器预期行为，否则拦截
-DELETE_RE = re.compile(r"^\s*(?:@\w+\s+)?(?:.*\s)?\b(del|erase|rd|rmdir|rm)\b", re.IGNORECASE)
-SAFE_SCOPE_HINTS_BASE = ("theme_dir", "%appdata%", "themes", "typora", "%~dp0", "script_dir")
 
 CSS_URL_KW_RE = re.compile(r"url\(|@import", re.IGNORECASE)
 CSS_REMOTE_RE = re.compile(r"^(?:https?:)?//", re.IGNORECASE)
@@ -236,6 +265,13 @@ MESSAGES = {
         "root_dir_log": "(root)",
         # 配置
         "err_config_corrupt": "仓库注册表 {name} 已损坏({exc})，请人工检查",
+        "err_config_not_object": "仓库注册表根节点必须是对象",
+        "err_bad_scan_scope": "scan_scope 必须是 themes 或 all",
+        "err_bad_reset_mode": "mode 必须是 settings 或 full",
+        "reset_done": "已恢复默认：{mode}；原文件备份: {backup}",
+        "reset_mode_settings": "仅设置（保留仓库注册）",
+        "reset_mode_full": "整份默认（仓库注册为空）",
+        "reset_backup_none": "无（原文件不存在）",
         "err_repo_not_found": "未注册的仓库 id: {id}（现有: {repos}）",
         # 下载与网络
         "api_304": "  GitHub API 304：内容未变（未消耗 API 配额）",
@@ -275,28 +311,11 @@ MESSAGES = {
         # 安全检查发现项说明
         "sec_crc_fail": "CRC 校验失败，压缩包损坏或被篡改",
         "sec_zip_slip": "路径穿越条目(zip-slip)，拒绝解压",
-        "sec_delete_in_scope": "删除/清空操作目标位于主题目录内(安装器预期行为)",
-        "sec_delete_out_scope": "删除操作目标在主题目录之外，拒绝执行",
-        "sec_pe_binary": "压缩包内含可执行二进制({ext})，请自行确认用途",
-        "sec_rule_curl": "出现命令行下载/上传工具(curl/wget)",
-        "sec_rule_powershell": "调用 PowerShell",
-        "sec_rule_sys_tools": "出现常被滥用的系统工具(mshta/bitsadmin/certutil)",
-        "sec_rule_net_cmd": "出现联网下载/上传指令",
-        "sec_rule_remote": "出现远程传输/反弹类工具",
-        "sec_rule_url": "脚本内出现网络链接",
-        "sec_rule_ip": "脚本内出现裸 IP 地址",
-        "sec_rule_base64": "出现 Base64 编码/解码的混淆载荷",
-        "sec_rule_autorun": "写注册表自启动项(Run/RunOnce)",
-        "sec_rule_persist": "创建计划任务/系统服务(持久化)",
-        "sec_rule_accounts": "创建/修改系统账户",
-        "sec_rule_netsh": "修改网络/防火墙配置",
-        "sec_rule_creds": "凭据转储相关指令",
-        "sec_rule_disk": "磁盘级危险操作",
-        "sec_rule_shutdown": "关机指令",
-        "sec_rule_enum": "递归/全盘枚举类操作",
-        "sec_rule_sysinfo": "系统信息收集类命令",
-        "sec_rule_registry": "注册表操作",
-        "sec_rule_osascript": "调用 AppleScript(macOS)",
+        # 「其他文件」不安全行为（联网等）
+        "unsafe_net_url": "包含网络地址（联网）",
+        "unsafe_download": "包含命令行下载/上传工具(curl/wget)",
+        "unsafe_net_cmd": "包含联网下载/上传指令",
+        "unsafe_ip": "包含裸 IP 地址",
         # 主题目录与结构推断
         "err_no_appdata": "未找到 APPDATA 环境变量，无法定位 Typora 主题目录",
         "err_no_css": "压缩包中未找到任何 CSS 文件，无法推断主题结构",
@@ -313,6 +332,7 @@ MESSAGES = {
         "report_save_failed": "报告写入失败: {exc}",
         "findings_header": "| 文件 | 等级 | 说明 | 位置 |",
         "findings_line_no": "行 {lines}",
+        "names_more": " 等 {n} 个",
         # 安装流程
         "sub_merge": "合并保留现有主题",
         "sub_clean": "清空重装(仅本仓库, 先备份)",
@@ -338,21 +358,47 @@ MESSAGES = {
         "sec2_pruned": "- 已删除旧版本归档: {names}",
         "step_scan": "[2/6] 安全检查 {name} ...",
         "sec3_title": "3. 安全检查",
-        "sec3_summary": "- 压缩包共 {files} 个条目；CSS {css} 个，字体 {fonts} 个，脚本类文件 {scripts} 个{script_names}，"
-                       "bat/cmd {bat} 个（按约定跳过内容分析，本工具不执行它们）",
+        "sec3_summary": "- 安装包共 {files} 个文件；本次将安装 {installed} 个（CSS {css} 个、字体 {fonts} 个、"
+                        "其他资源 {assets} 个）；白名单 {whitelist} 个只统计",
+        "sec3_scope_themes": "- 扫描范围: 仅主题文件（本次会安装的 CSS/资源）；其余条目只计数、不读内容",
+        "sec3_scope_all": "- 扫描范围: 全包（含未安装的文档、脚本、演示页；命中联网等行为同样会提示）",
+        "sec3_summary_all": "- 安装包共 {files} 个文件；本次将安装 {installed} 个；白名单 {whitelist} 个只统计",
+        "sec3_scanned_all": "- 全包扫描实际读取 {scanned} 个条目（CSS {css} 个、字体 {fonts} 个、"
+                            "其他资源 {assets} 个、其他文本 {other} 个）",
+        "sec3_skipped": "- 其余 {n} 个未安装条目只计数，不读内容",
         "sec3_integrity_ok": "- 完整性(CRC)与路径穿越(zip-slip)检查: 通过",
         "sec3_integrity_bad": "- 完整性(CRC)与路径穿越(zip-slip)检查: 发现问题，见下表",
-        "sec3_remote": "- CSS 远程资源主机: {hosts}（使用主题时可能向这些主机发起请求，暴露 IP 地址与使用时间；安装前需确认）",
+        "sec3_whitelist": "- 白名单（只统计，不解压、不安装、不执行，也不扫描内容）: {names}",
+        "sec3_whitelist_log": "  白名单文件 {n} 个：只统计，不解压、不执行、不扫描内容",
+        "sec3_other_none": "- 无可检查的其他文本文件",
+        "sec3_other_clean": "- 其他文本文件已检查联网等不安全行为: 未发现（{n} 个文本文件）",
+        "sec3_other_unscanned": "- 其中 {n} 个二进制或超大文件只计数，未读内容",
+        "sec3_unsafe": "- ⚠ 文本文件检测到不安全行为（联网等）: {n} 条，见下表；安装前需确认",
+        "sec3_remote": "- CSS/资源远程主机: {hosts}（使用主题时可能向这些主机发起请求，暴露 IP 地址与使用时间；安装前需确认）",
+        "sec3_remote_files": "- 引用远程主机的文件: {names}",
         "remote_confirm_msg": "安装已暂停，主题目录未改动。请确认是否允许主题使用远程资源: {hosts}",
         "remote_confirm_cli": "请先核对主机清单；同意后重新安装，为每个主机重复添加 --allow-remote-host HOST。",
+        "remote_confirmed": "- 用户已同意上述 CSS/资源远程主机（使用主题时仍会连接这些主机）",
         "err_remote_hosts": "approved_remote_hosts 必须是主机名字符串列表",
-        "sec3_clean": "已扫描的脚本未命中审查规则；CSS 远程主机及未扫描的 bat/cmd 文件见上方统计。",
-        "sec3_fail_line": "**安全检查结论: ❌ 不通过（BLOCK {block} 条，WARN {warn} 条），已中止安装，未解压、未执行任何脚本。**",
+        "unsafe_confirm_msg": "安装已暂停，主题目录未改动：压缩包内文本文件存在不安全行为（联网等）: {files}。"
+                              "确认继续（安全安装/升级）或取消；本工具不会解压或执行脚本文件。",
+        "unsafe_confirm_cli": "核对后重新安装：要继续（安全安装/升级）请加 --allow-unsafe；不加即取消。",
+        "unsafe_confirmed": "- 用户已确认「安全安装/升级」：继续安装，本次检测结果已计入报告（脚本文件不会被解压或执行）",
+        "sec_confirm_both_msg": "安装已暂停，主题目录未改动，本次同时存在两类风险：① 主题 CSS/资源会连接远程主机 {hosts}"
+                                "（暴露 IP 与使用时间）；② 压缩包内文本文件存在不安全行为（联网等）: {files}。"
+                                "确认继续（安全安装/升级，含同意上述外联）或取消；本工具不会解压或执行脚本文件。",
+        "sec_confirm_both_cli": "核对后重新安装：继续请同时添加 --allow-remote-host HOST（每个主机一次）与 --allow-unsafe；"
+                                "缺少任一参数即视为取消。",
+        "err_allow_unsafe": "allow_unsafe 必须是布尔值",
+        "err_asset_type": "资源位只允许字体/图片/音视频/CSS/SVG，拒绝写入 `{name}`"
+                          "（脚本、可执行文件与文档一律不安装）",
+        "sec3_fail_line": "**安全检查结论: ❌ 不通过（BLOCK {block} 条），已中止安装，未解压、未执行任何文件。**",
         "sec3_fail_log": "  安全检查不通过: BLOCK {n} 条, 已中止",
         "sec3_fail_msg": "安全检查未通过(BLOCK {n} 条)，本次未做任何安装改动",
-        "sec3_fail_finish": "❌ {msg}。请人工审查上表中的 BLOCK 项后再决定是否继续。",
-        "sec3_pass_line": "**安全检查结论: ✅ 通过（无 BLOCK；WARN {warn} 条、INFO 若干条已列明）**",
-        "sec3_pass_log": "  安全检查通过 (WARN {n} 条)",
+        "sec3_fail_finish": "❌ {msg}。压缩包损坏或路径穿越无法通过确认跳过，请人工核查后重新获取安装包。",
+        "sec3_pass_line": "**安全检查结论: ✅ 完整性检查通过（无 BLOCK 项）；脚本等白名单文件不会被解压或执行。**",
+        "sec3_pass_pending": "**安全检查结论: ✅ 完整性检查通过（无 BLOCK 项）；存在待确认风险（见上方），安装前需确认。**",
+        "sec3_pass_log": "  安全检查通过",
         "step_infer": "[3/6] 首次安装，推断压缩包结构 ...",
         "step_manifest": "[3/6] 比对本地基准清单 ...",
         "sec4_title": "4. 结构推断",
@@ -393,7 +439,8 @@ MESSAGES = {
         "bridge_not_generated": "未生成",
         "step_verify": "[5/6] 验证安装结果 ...",
         "sec7_title": "7. 安装验证",
-        "sec7_count": "- 主题目录根匹配 {re} 的 CSS 数量: **{n}**（以 {min}+ 为通过线）",
+        "sec7_count": "- 本次安装的主题 CSS 就位: **{n}** 个（基线 {min} 个）",
+        "baseline_adjusted": "  主题数基线由 {old} 调整为 {new}（旧基线计入了桥接等非主题 CSS）",
         "sec7_themes": "- 已安装主题: {names}",
         "sec7_bridge": "- `{file}` 桥接: {state}（删除该文件即可恢复 Typora 原默认外观）",
         "sec7_backups": "- 本仓库备份目录（位于主题目录同级，最近 3 个）: {names}",
@@ -548,7 +595,11 @@ MESSAGES = {
         "help_mode": "merge=合并保留现有主题(默认), clean=清空重装(仅本仓库文件, 先备份)",
         "help_update_manifest": "以当前压缩包重建基准清单(人工核对差异报告后使用)",
         "help_allow_remote_host": "允许主题使用指定的 CSS 远程主机（核对清单后使用，可重复指定）",
+        "help_allow_unsafe": "确认「安全安装/升级」：其他文件存在联网等不安全行为时仍继续（脚本不会被解压或执行）",
         "help_keep_zips": "保留的最新版本压缩包数量(默认取 repos.json 中的 settings.keep_zips)",
+        "help_scan_scope": "安全检查范围：themes=仅主题文件（默认），all=整包扫描（含文档/脚本）",
+        "help_reset_config": "恢复 repos.json 默认设置（先备份原文件；--full 同时清空仓库注册）",
+        "help_reset_full": "同时清空仓库注册（默认只重置设置）",
         "help_uninstall": "卸载指定仓库的主题(先备份)",
         "help_add": "添加新仓库(URL 或 owner/repo)",
         "help_name": "显示名称(默认用仓库名)",
@@ -577,6 +628,13 @@ MESSAGES = {
         "root_dir_log": "(root)",
         # config
         "err_config_corrupt": "Repository registry {name} is corrupted ({exc}); please inspect it manually",
+        "err_config_not_object": "Repository registry root must be an object",
+        "err_bad_scan_scope": "scan_scope must be themes or all",
+        "err_bad_reset_mode": "mode must be settings or full",
+        "reset_done": "Defaults restored: {mode}; original saved as: {backup}",
+        "reset_mode_settings": "settings only (repo registrations kept)",
+        "reset_mode_full": "full defaults (repo registrations cleared)",
+        "reset_backup_none": "none (file did not exist)",
         "err_repo_not_found": "Unknown repo id: {id} (available: {repos})",
         # download & network
         "api_304": "  GitHub API 304: content unchanged (no API quota consumed)",
@@ -617,28 +675,11 @@ MESSAGES = {
         # security findings
         "sec_crc_fail": "CRC check failed; archive is corrupted or tampered with",
         "sec_zip_slip": "Path traversal entry (zip-slip); refusing to extract",
-        "sec_delete_in_scope": "Delete/clear operation targets inside the themes directory (expected installer behavior)",
-        "sec_delete_out_scope": "Delete operation targets outside the themes directory; refusing",
-        "sec_pe_binary": "Archive contains an executable binary ({ext}); please verify its purpose yourself",
-        "sec_rule_curl": "Command-line download/upload tool present (curl/wget)",
-        "sec_rule_powershell": "Invokes PowerShell",
-        "sec_rule_sys_tools": "Commonly abused system tools present (mshta/bitsadmin/certutil)",
-        "sec_rule_net_cmd": "Network download/upload commands present",
-        "sec_rule_remote": "Remote transfer / reverse-shell style tool present",
-        "sec_rule_url": "Network URL inside script",
-        "sec_rule_ip": "Bare IP address inside script",
-        "sec_rule_base64": "Base64-encoded/decoded obfuscated payload present",
-        "sec_rule_autorun": "Writes registry autostart entries (Run/RunOnce)",
-        "sec_rule_persist": "Creates scheduled tasks / system services (persistence)",
-        "sec_rule_accounts": "Creates/modifies system accounts",
-        "sec_rule_netsh": "Modifies network/firewall configuration",
-        "sec_rule_creds": "Credential-dumping related commands",
-        "sec_rule_disk": "Disk-level destructive operation",
-        "sec_rule_shutdown": "Shutdown command",
-        "sec_rule_enum": "Recursive / whole-drive enumeration",
-        "sec_rule_sysinfo": "System information gathering commands",
-        "sec_rule_registry": "Registry operations",
-        "sec_rule_osascript": "Invokes AppleScript (macOS)",
+        # unsafe behavior in "other" files (network etc.)
+        "unsafe_net_url": "Contains a network address (network access)",
+        "unsafe_download": "Contains command-line download/upload tools (curl/wget)",
+        "unsafe_net_cmd": "Contains network download/upload commands",
+        "unsafe_ip": "Contains a bare IP address",
         # themes dir & structure inference
         "err_no_appdata": "APPDATA environment variable not found; cannot locate the Typora themes directory",
         "err_no_css": "No CSS file found in the archive; cannot infer the theme structure",
@@ -655,6 +696,7 @@ MESSAGES = {
         "report_save_failed": "Failed to write report: {exc}",
         "findings_header": "| File | Level | Description | Location |",
         "findings_line_no": "line {lines}",
+        "names_more": " and {n} more",
         # install pipeline
         "sub_merge": "merge, keeping existing themes",
         "sub_clean": "clean reinstall (this repo only, backs up first)",
@@ -680,25 +722,63 @@ MESSAGES = {
         "sec2_pruned": "- Removed old version archives: {names}",
         "step_scan": "[2/6] Security scan {name} ...",
         "sec3_title": "3. Security scan",
-        "sec3_summary": "- Archive contains {files} entries; {css} CSS, {fonts} fonts, {scripts} script files{script_names}, "
-                       "{bat} bat/cmd (content analysis skipped by convention; this tool never executes them)",
+        "sec3_summary": "- Package contains {files} files; {installed} will be installed ({css} CSS, "
+                       "{fonts} fonts, {assets} other assets); {whitelist} whitelisted (counted only)",
+        "sec3_scope_themes": "- Scan scope: theme files only (the CSS/assets this install writes); all other "
+                             "entries are counted without reading their contents",
+        "sec3_scope_all": "- Scan scope: full package (including uninstalled docs, scripts and demo pages; "
+                          "network behavior found there is reported too)",
+        "sec3_summary_all": "- Package contains {files} files; {installed} will be installed; "
+                            "{whitelist} whitelisted (counted only)",
+        "sec3_scanned_all": "- Full-package scan read {scanned} entries (CSS {css}, fonts {fonts}, "
+                            "other assets {assets}, other text {other})",
+        "sec3_skipped": "- {n} uninstalled entries were counted only; their contents were not read",
         "sec3_integrity_ok": "- Integrity (CRC) and path traversal (zip-slip) checks: passed",
         "sec3_integrity_bad": "- Integrity (CRC) and path traversal (zip-slip) checks: problems found, see table below",
-        "sec3_remote": "- CSS remote resource hosts: {hosts} (using this theme may contact these hosts and expose "
+        "sec3_whitelist": "- Whitelisted (counted only; never extracted, installed, executed or content-scanned): {names}",
+        "sec3_whitelist_log": "  {n} whitelisted file(s): counted only, never extracted, executed or scanned",
+        "sec3_other_none": "- No other text files need content checks",
+        "sec3_other_clean": "- Other text files checked for unsafe behavior such as network "
+                            "access: none found ({n} text files)",
+        "sec3_other_unscanned": "- {n} binary or oversized file(s) were counted only; contents were not read",
+        "sec3_unsafe": "- ⚠ Unsafe behavior (network access etc.) detected in text files of the package: "
+                       "{n} hit(s), see the table below; confirmation required before installation",
+        "sec3_remote": "- CSS/asset remote hosts: {hosts} (using this theme may contact these hosts and expose "
                        "your IP address and usage times; confirmation required before installation)",
+        "sec3_remote_files": "- Files referencing those hosts: {names}",
         "remote_confirm_msg": "Installation paused; the themes directory is unchanged. Confirm whether to allow "
                               "remote theme resources from: {hosts}",
         "remote_confirm_cli": "Review the host list first; to consent, retry with --allow-remote-host HOST "
                               "repeated for each host.",
+        "remote_confirmed": "- User approved the CSS/asset remote hosts above (the theme will still contact them)",
         "err_remote_hosts": "approved_remote_hosts must be a list of hostname strings",
-        "sec3_clean": "No review rules matched the scanned scripts; see the CSS hosts and unscanned bat/cmd counts above.",
-        "sec3_fail_line": "**Security scan verdict: ❌ FAILED (BLOCK {block}, WARN {warn}); installation aborted — "
-                          "nothing was extracted and no script was executed.**",
+        "unsafe_confirm_msg": "Installation paused; the themes directory is unchanged. Text files in the package "
+                              "show unsafe behavior (network access etc.): {files}. Continue (safe install/upgrade) "
+                              "or cancel; this tool never extracts or executes script files.",
+        "unsafe_confirm_cli": "To continue (safe install/upgrade), retry with --allow-unsafe; omit it to cancel.",
+        "unsafe_confirmed": "- User confirmed \"safe install/upgrade\": continuing; these findings are recorded in the "
+                            "report (script files are never extracted or executed)",
+        "sec_confirm_both_msg": "Installation paused; the themes directory is unchanged. Two risks apply: (1) the theme's "
+                                "CSS/assets contact remote hosts {hosts} (exposing your IP and usage times); (2) text "
+                                "files in the package show unsafe behavior (network access etc.): {files}. "
+                                "Continue (safe install/upgrade, including those connections) or cancel; this tool never "
+                                "extracts or executes script files.",
+        "sec_confirm_both_cli": "To continue, retry with both --allow-remote-host HOST (once per host) and "
+                                "--allow-unsafe; missing either flag means cancel.",
+        "err_allow_unsafe": "allow_unsafe must be a boolean",
+        "err_asset_type": "Only fonts/images/media/CSS/SVG may be installed as assets; refusing `{name}` "
+                          "(scripts, executables and docs are never installed)",
+        "sec3_fail_line": "**Security scan verdict: ❌ FAILED (BLOCK {block}); installation aborted — nothing was "
+                          "extracted and no file was executed.**",
         "sec3_fail_log": "  Security scan failed: {n} BLOCK findings, aborted",
         "sec3_fail_msg": "Security scan failed ({n} BLOCK findings); no changes were made",
-        "sec3_fail_finish": "❌ {msg}. Please review the BLOCK items in the table above before deciding whether to continue.",
-        "sec3_pass_line": "**Security scan verdict: ✅ PASSED (no BLOCK; {warn} WARN and some INFO items listed above)**",
-        "sec3_pass_log": "  Security scan passed ({n} WARN)",
+        "sec3_fail_finish": "❌ {msg}. A corrupted archive or a path traversal entry cannot be bypassed by confirmation; "
+                            "please re-download the package and try again.",
+        "sec3_pass_line": "**Security scan verdict: ✅ Integrity passed (no BLOCK items); whitelisted files such as "
+                          "scripts are never extracted or executed.**",
+        "sec3_pass_pending": "**Security scan verdict: ✅ Integrity passed (no BLOCK items); risks await your "
+                             "confirmation (see above) before installation.**",
+        "sec3_pass_log": "  Security scan passed",
         "step_infer": "[3/6] First install; inferring archive structure ...",
         "step_manifest": "[3/6] Comparing against baseline manifest ...",
         "sec4_title": "4. Structure inference",
@@ -744,7 +824,9 @@ MESSAGES = {
         "bridge_not_generated": "not generated",
         "step_verify": "[5/6] Verifying installation ...",
         "sec7_title": "7. Install verification",
-        "sec7_count": "- CSS files at the themes directory root matching {re}: **{n}** (pass line: {min}+)",
+        "sec7_count": "- Theme CSS from this install in place: **{n}** (baseline {min})",
+        "baseline_adjusted": "  Theme baseline adjusted from {old} to {new} "
+                             "(the old baseline counted bridge/non-theme CSS)",
         "sec7_themes": "- Installed themes: {names}",
         "sec7_bridge": "- `{file}` bridge: {state} (delete that file to restore Typora's original default look)",
         "sec7_backups": "- Backup dirs for this repo (next to the themes directory; latest 3): {names}",
@@ -910,7 +992,12 @@ MESSAGES = {
         "help_update_manifest": "Rebuild the baseline manifest from the current archive (use after manually reviewing "
                                 "the diff report)",
         "help_allow_remote_host": "Allow a CSS remote host after reviewing the host list (repeat for each host)",
+        "help_allow_unsafe": "Confirm \"safe install/upgrade\": continue when other files show unsafe behavior such as "
+                             "network access (scripts are never extracted or executed)",
         "help_keep_zips": "Number of latest-version zips to keep (default: settings.keep_zips in repos.json)",
+        "help_scan_scope": "Security scan scope: themes=theme files only (default), all=whole package (docs/scripts too)",
+        "help_reset_config": "Restore repos.json defaults (backs up the file first; --full also clears repo registrations)",
+        "help_reset_full": "also clear repo registrations (default: settings only)",
         "help_uninstall": "Uninstall the given repo's themes (backs up first)",
         "help_add": "Add a new repository (URL or owner/repo)",
         "help_name": "Display name (defaults to the repo name)",
@@ -942,12 +1029,20 @@ def load_config():
         # clone/解压后的首次运行，只读命令（list/check/--help）也不落盘——
         # 保持「只读命令零写入」约定（smoke_test_release 有断言）；默认注册表
         # 由控制台启动（run_ui → ensure_default_config）或首次变更类操作写入。
-        return {"settings": {"keep_zips": 2}, "repos": {}}
+        return {"settings": dict(DEFAULT_SETTINGS), "repos": {}}
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
         raise RuntimeError(t("err_config_corrupt", name=CONFIG_PATH.name, exc=exc))
-    data.setdefault("settings", {"keep_zips": 2})
+    if not isinstance(data, dict):
+        raise RuntimeError(t("err_config_corrupt", name=CONFIG_PATH.name,
+                             exc=t("err_config_not_object")))
+    settings = data.get("settings")
+    if not isinstance(settings, dict):
+        settings = data["settings"] = dict(DEFAULT_SETTINGS)
+    settings.setdefault("keep_zips", 2)
+    if settings.get("scan_scope") not in SCAN_SCOPES:
+        settings["scan_scope"] = "themes"
     data.setdefault("repos", {})
     repos = data["repos"]
     if isinstance(repos, list):  # 旧版列表格式 → 自动迁移为以 id 为键的字典并回写
@@ -965,7 +1060,46 @@ def ensure_default_config():
     原子写且不取 CONFIG_LOCK——冷启动时尚无并发写者，内容确定故无害。"""
     if CONFIG_PATH.exists():
         return
-    _write_config_atomic({"settings": {"keep_zips": 2}, "repos": {}})
+    _write_config_atomic({"settings": dict(DEFAULT_SETTINGS), "repos": {}})
+
+
+def reset_config(mode="settings"):
+    """把 repos.json 恢复默认，先把现有文件（损坏也照样）备份成 repos.json.bak-<时间戳>。
+    mode=settings：配置可解析时只重置 settings、保留仓库注册；不可解析/不存在时写整份默认。
+    返回 {ok, mode(实际生效), backup, repos_kept}。
+    整体持 CONFIG_LOCK：备份与覆盖之间若有并行任务回写配置，会把它的更新一起抹掉。"""
+    with CONFIG_LOCK:
+        backup = ""
+        if CONFIG_PATH.exists():
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            target = CONFIG_PATH.with_name("%s.bak-%s" % (CONFIG_PATH.name, stamp))
+            n = 1
+            while target.exists():
+                target = CONFIG_PATH.with_name("%s.bak-%s-%d" % (CONFIG_PATH.name, stamp, n))
+                n += 1
+            shutil.copy2(CONFIG_PATH, target)
+            backup = str(target)
+        kept = False
+        if mode == "settings":
+            try:
+                data = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) \
+                    if CONFIG_PATH.exists() else None
+            except (OSError, json.JSONDecodeError):
+                data = None
+            if isinstance(data, dict) and isinstance(data.get("repos"), (dict, list)):
+                fresh = dict(DEFAULT_SETTINGS)
+                old = data.get("settings")
+                # 语言是界面偏好，不属于「安装/安全设置」：重置后若消失，下次启动会回落到
+                # 系统语言，用户只会觉得设置莫名其妙复原了。
+                if isinstance(old, dict) and isinstance(old.get("lang"), str) and old["lang"]:
+                    fresh["lang"] = old["lang"]
+                data["settings"] = fresh
+                save_config(data)
+                kept = True
+        if not kept:
+            _write_config_atomic({"settings": dict(DEFAULT_SETTINGS), "repos": {}})
+        return {"ok": True, "mode": "settings" if kept else "full",
+                "backup": backup, "repos_kept": kept}
 
 
 def _write_config_atomic(cfg_all):
@@ -992,6 +1126,17 @@ def update_repo_cfg(cfg):
         cfg_all = load_config()
         cfg_all["repos"][cfg["id"]] = cfg
         save_config(cfg_all)
+
+
+def update_settings(patch):
+    """线程安全地改 settings（重新读取-合并-保存），返回生效后的 settings。
+    与 update_repo_cfg 同口径持锁：并行任务随时可能回写仓库配置，这里若直接
+    load→save 会把它们的更新覆盖掉。"""
+    with CONFIG_LOCK:
+        cfg_all = load_config()
+        cfg_all["settings"].update(patch)
+        save_config(cfg_all)
+        return dict(cfg_all["settings"])
 
 
 def repo_dir(cfg):
@@ -1371,6 +1516,12 @@ class ArchiveReader:
             return "%04d-%02d-%02d %02d:%02d:%02d" % zi.date_time
         return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(self._tf.getmember(name).mtime))
 
+    def entry_size(self, name):
+        """条目解压后的字节数：用于安检时跳过超大文件的内容读取。"""
+        if self._zf is not None:
+            return self._zf.getinfo(name).file_size
+        return self._tf.getmember(name).size
+
     def read_text(self, name):
         return read_bytes_text(self.read(name))
 
@@ -1483,20 +1634,32 @@ def prune_zip_versions(rd, keep, log=print):
 
 # ------------------------------------------------------------ 基准清单 ----
 
-def zip_logical_files(zip_path):
-    """兼容别名：见 archive_logical_files。"""
-    return archive_logical_files(zip_path)
+def _strip_top(name, top_name):
+    """压缩包条目名 → 逻辑路径：有顶层目录则剥离该层，无则只规范为正斜杠。"""
+    rel = name.replace("\\", "/")
+    if top_name and rel.startswith(top_name + "/"):
+        return rel[len(top_name) + 1:]
+    return rel
+
+
+def _split_top(names):
+    """压缩包条目名 → (原始名→逻辑路径 映射, 顶层目录名)。
+    逻辑路径 = 剥离单一顶层目录、正斜杠——全项目统一口径（基准清单/安装集/安检
+    报告/弹窗），判定条件：所有条目都在同一个顶层目录下。无剥离时顶层目录为 None。"""
+    norm = {n: n.replace("\\", "/") for n in names}
+    tops = {p.split("/")[0] for p in norm.values() if "/" in p}
+    strip = bool(tops) and len(tops) == 1 and all("/" in p for p in norm.values())
+    top = next(iter(tops)) if strip else None
+    return {n: _strip_top(n, top) for n in names}, top
 
 
 def archive_logical_files(archive_path):
     """返回压缩包(zip/tar)的逻辑文件清单(剥离单一顶层目录后的相对路径，正斜杠，
     已排序)与顶层目录名(无剥离时为 None)。"""
     with ArchiveReader(archive_path) as arc:
-        norm = [n.replace("\\", "/") for n, is_dir in arc.entries() if not is_dir]
-    tops = {n.split("/")[0] for n in norm if "/" in n}
-    strip = bool(tops) and len(tops) == 1 and all("/" in n for n in norm)
-    files = sorted(n.split("/", 1)[1] if strip else n for n in norm)
-    return files, (next(iter(tops)) if strip else None)
+        names = [n for n, is_dir in arc.entries() if not is_dir]
+    mapping, top = _split_top(names)
+    return sorted(mapping.values()), top
 
 
 def read_archive_entries(archive_path):
@@ -1504,10 +1667,8 @@ def read_archive_entries(archive_path):
     用于 tar 重组为本地安装包、以及手动匹配时的仓库侧哈希计算。"""
     with ArchiveReader(archive_path) as arc:
         raw = [(n, is_dir) for n, is_dir in arc.entries() if not is_dir]
-    norm = [n.replace("\\", "/") for n, _ in raw]
-    tops = {n.split("/")[0] for n in norm if "/" in n}
-    strip = bool(tops) and len(tops) == 1 and all("/" in n for n in norm)
-    files = [n.split("/", 1)[1] if strip else n for n in norm]
+    mapping, top = _split_top([n for n, _ in raw])
+    files = [mapping[n] for n, _ in raw]
     with ArchiveReader(archive_path) as arc:
         data, ts = {}, {}
         for logical, (raw_name, _is_dir) in zip(files, raw):
@@ -1516,7 +1677,7 @@ def read_archive_entries(archive_path):
                 ts[logical] = arc.entry_ts(raw_name)
             except Exception:
                 ts[logical] = ""
-    return data, ts, (next(iter(tops)) if strip else None)
+    return data, ts, top
 
 
 def load_manifest(rd):
@@ -1541,8 +1702,33 @@ def save_manifest(rd, files, version):
 
 # ------------------------------------------------------------ 安全检查 ----
 
+# 带 BOM 的 Unicode 文本：UTF-32-LE 的 BOM 以 UTF-16-LE 的 BOM 开头，必须排在前面
+TEXT_BOMS = (
+    (b"\xef\xbb\xbf", "utf-8-sig"),
+    (b"\xff\xfe\x00\x00", "utf-32"),
+    (b"\x00\x00\xfe\xff", "utf-32"),
+    (b"\xff\xfe", "utf-16"),
+    (b"\xfe\xff", "utf-16"),
+)
+
+
+def text_bom_encoding(raw):
+    """前几个字节里若有 Unicode BOM，返回对应编码名；否则返回空串。"""
+    for bom, enc in TEXT_BOMS:
+        if raw.startswith(bom):
+            return enc
+    return ""
+
+
 def read_bytes_text(raw):
-    """压缩包/下载文本的字节 → 字符串（utf-8→gbk 回退链，兼容历史中文包）。"""
+    """压缩包/下载文本的字节 → 字符串。带 BOM 的 UTF-16/32 先按 BOM 解码（这类文本
+    含 NUL，不先认出来会被当成二进制跳过检查）；其余走 utf-8→gbk 回退链（兼容历史中文包）。"""
+    bom_enc = text_bom_encoding(raw[:4])
+    if bom_enc:
+        try:
+            return raw.decode(bom_enc)
+        except UnicodeDecodeError:
+            pass
     for enc in ("utf-8-sig", "utf-8", "gbk"):
         try:
             return raw.decode(enc)
@@ -1649,13 +1835,68 @@ def css_remote_hosts(text):
     return hosts
 
 
-def security_scan(zip_path, cfg, log=print):
+def _looks_binary(raw):
+    """按内容判断二进制（前 8KB 出现 NUL 字节即视为二进制）。
+    带 BOM 的 UTF-16/32 文本天然遍布 NUL，先按 BOM 认出来——否则整包扫描时
+    这类演示页/脚本会被当成二进制跳过行为检查。"""
+    return not text_bom_encoding(raw[:4]) and b"\x00" in raw[:8192]
+
+
+def unsafe_findings(name, text):
+    """在「其他文件」的文本内容里找不安全行为（联网等），命中项为 CONFIRM 级：
+    不拦截安装，安装前由用户选择「安全安装/升级」或「取消安装/升级」。
+    命名空间类 URI 先剔除（见 UNSAFE_BENIGN_URI_RE），避免 SVG 全员误报。"""
+    hits = []
+    for i, line in enumerate(text.splitlines(), 1):
+        probe = UNSAFE_BENIGN_URI_RE.sub("", line)
+        for rule_re, desc_key in UNSAFE_RULES:
+            if re.search(rule_re, probe, re.IGNORECASE):
+                hits.append({"file": name, "line": i, "sev": "CONFIRM",
+                             "desc": t(desc_key), "text": line.strip()[:160]})
+                break  # 同一行只记一条，避免同一位置重复计数
+    return hits
+
+
+def markup_remote_hosts(text):
+    """SVG 等标记语言资源里的远端主机（xmlns 命名空间先剔除）。
+    支持绝对 URL 与协议相对写法（`//host/x`），与 CSS 侧同一归一化路径。
+    这些资源会被装进主题目录，使用主题时可能被请求。"""
+    hosts = set()
+    for m in MARKUP_URL_RE.finditer(UNSAFE_BENIGN_URI_RE.sub("", text)):
+        host = _remote_host_of(m.group(0))
+        if host:
+            hosts.add(host)
+    return hosts
+
+
+def security_scan(zip_path, cfg, log=print, top_name=None, scope=None):
     """返回 (是否通过, 发现列表, 统计信息)。发现项为 dict(file, line, sev, desc, text)。
-    zip/tar 通用（tar 重组为本地包后同样走这里）。"""
+    zip/tar 通用（tar 重组为本地包后同样走这里）。
+
+    **默认只检查会落盘的文件**：`scope` 是本次安装集的逻辑路径集合；不在集合里的条目
+    只按名字计数、不读内容（读它们既无意义，又会让用户为永不安装的资源确认外联）。
+    scope=None 表示检查全部条目——`settings.scan_scope=all`（整包扫描）与手动匹配
+    流程（staging 包本身就是待写文件组）都走这条路。
+
+    参与检查的文件分四类：
+    - 白名单（脚本 / 可执行文件 / 文档）：只统计数量，不读内容、不扫描；
+    - CSS 与 SVG 资源：静态提取远程主机（会被 Typora 请求，属「外联」风险）；
+    - 资源（字体 / 图片 / 音视频）：只计数；
+    - 其他：文本内容检查不安全行为（联网等），命中属「行为」风险。默认范围下安装集
+      只收 CSS/资源，故实践中不出现；整包扫描才会读到演示页/脚本这类文件。
+    两类风险都不拦截，安装前由同一个确认门一次性交给用户决定。
+    BLOCK 只保留压缩包损坏(CRC)与路径穿越(zip-slip)——这两类不能靠确认跳过。
+    报告与弹窗里的文件一律用**逻辑路径**（剥离单一顶层目录，与基准清单/安装记录
+    同一口径）；只有 zip-slip 条目保留压缩包原始名（它没有可用的逻辑路径）。
+
+    top_name：压缩包的唯一顶层目录，None 表示不剥离。**调用方必须显式传入**：
+    release 包用 `pkg["top_name"]`；loose / git-tree 与 matched 的 staging 包本身
+    就是逻辑路径 → None。这里刻意不做「自动判定」：对按逻辑路径组装的子集包，
+    自动判定会把真实子目录当成顶层目录剥掉。"""
     findings = []
-    stats = {"files": 0, "scripts": [], "skipped_bat": 0, "css": 0, "fonts": 0,
-             "pe": [], "remote_hosts": set()}
-    safe_hints = SAFE_SCOPE_HINTS_BASE + (cfg["id"].lower(), cfg["repo"].lower())
+    stats = {"files": 0, "scanned": 0, "skipped": 0, "css": 0, "fonts": 0, "assets": 0,
+             "whitelist": [], "other": [], "other_unscanned": 0,
+             "remote_hosts": set(), "remote_files": [], "unsafe": []}
 
     with ArchiveReader(zip_path) as arc:
         bad = arc.test()
@@ -1665,6 +1906,7 @@ def security_scan(zip_path, cfg, log=print):
 
         names = arc.names()
         stats["files"] = len(names)
+        logical = {n: _strip_top(n, top_name) for n in names}
 
         for name in names:  # zip-slip 路径穿越
             if name.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", name) \
@@ -1675,35 +1917,46 @@ def security_scan(zip_path, cfg, log=print):
         for name in names:
             if name.endswith("/"):
                 continue
+            rel = logical[name]
             ext = os.path.splitext(name)[1].lower()
-            if ext in SKIPPED_EXTS:
-                stats["skipped_bat"] += 1  # 按约定跳过内容分析：本工具不执行 bat/cmd
-            elif ext in SCRIPT_EXTS:
-                stats["scripts"].append(name)
-                for i, line in enumerate(arc.read_text(name).splitlines(), 1):
-                    for rule_re, sev, desc_key in SCRIPT_RULES:
-                        if re.search(rule_re, line, re.IGNORECASE):
-                            findings.append({"file": name, "line": i, "sev": sev,
-                                             "desc": t(desc_key), "text": line.strip()[:160]})
-                    if DELETE_RE.match(line):
-                        low = line.lower()
-                        if any(h in low for h in safe_hints):
-                            sev, desc = "INFO", t("sec_delete_in_scope")
-                        else:
-                            sev, desc = "BLOCK", t("sec_delete_out_scope")
-                        findings.append({"file": name, "line": i, "sev": sev,
-                                         "desc": desc, "text": line.strip()[:160]})
-            elif ext in PE_EXTS:
-                stats["pe"].append(name)
-                findings.append({"file": name, "line": 0, "sev": "WARN",
-                                 "desc": t("sec_pe_binary", ext=ext), "text": ""})
-            elif ext == ".css":
+            if ext in WHITELIST_EXTS or posixpath.basename(name).lower() in WHITELIST_NAMES:
+                stats["whitelist"].append(rel)  # 按约定只统计：不解压、不安装、不执行
+                continue
+            if scope is not None and rel not in scope:
+                stats["skipped"] += 1  # 不安装：只计数，不读内容
+                continue
+            stats["scanned"] += 1
+            if ext == ".css":
                 stats["css"] += 1
-                stats["remote_hosts"].update(css_remote_hosts(arc.read_text(name)))
+                hosts = css_remote_hosts(arc.read_text(name))
+                stats["remote_hosts"].update(hosts)
+                if hosts:
+                    stats["remote_files"].append(rel)
+            elif ext == ".svg":  # 文本型资源：只查外链主机（不判其他行为）
+                stats["assets"] += 1
+                hosts = markup_remote_hosts(arc.read_text(name))
+                if hosts:
+                    stats["remote_files"].append(rel)
+                stats["remote_hosts"].update(hosts)
             elif ext in FONT_EXTS:
                 stats["fonts"] += 1
+            elif ext in ASSET_EXTS:
+                stats["assets"] += 1
+            else:
+                if arc.entry_size(name) > UNSAFE_SCAN_MAX_BYTES:
+                    stats["other_unscanned"] += 1  # 超大文件只计数，不读内容
+                    continue
+                raw = arc.read(name)
+                if _looks_binary(raw):
+                    stats["other_unscanned"] += 1  # 二进制只计数
+                    continue
+                stats["other"].append(rel)
+                hits = unsafe_findings(rel, read_bytes_text(raw))
+                stats["unsafe"].extend(hits)
+                findings.extend(hits)
 
     passed = not any(f["sev"] == "BLOCK" for f in findings)
+    stats["integrity_ok"] = passed  # 完整性/结构（CRC、zip-slip）是否通过；报告直接引用
     return passed, findings, stats
 
 
@@ -1729,9 +1982,11 @@ def detect_themes_dir_safe():
 
 # ------------------------------------------------------------ 安装集推断 ----
 
-def infer_cfg_from_zip(files, cfg):
-    """兼容别名：见 infer_cfg_from_paths。"""
-    return infer_cfg_from_paths(files, cfg)
+def _theme_pool(paths):
+    """推断主题名前缀用的 CSS 清单：桥接文件不是主题，先剔除（若全被剔除则退回原清单）。"""
+    base = [posixpath.basename(p) for p in paths]
+    themed = [n for n in base if not is_bridge_name(n)]
+    return themed or base
 
 
 def infer_cfg_from_paths(files, cfg):
@@ -1741,14 +1996,14 @@ def infer_cfg_from_paths(files, cfg):
     root_css = [p for p in files if "/" not in p and p.lower().endswith(".css")
                 and p not in ROOT_DOC_CSS]
     if root_css:
-        css_dir, pool = "", root_css
+        css_dir, pool = "", _theme_pool(root_css)
     else:
         css_dir = None
         for d in ("themes",) + tuple(sorted({p.split("/")[0] for p in files if "/" in p})):
             cand = [p for p in files
                     if p.startswith(d + "/") and p.lower().endswith(".css")]
             if cand:
-                css_dir, pool = d, [posixpath.basename(p) for p in cand]
+                css_dir, pool = d, _theme_pool(cand)
                 break
         if css_dir is None:
             raise RuntimeError(t("err_no_css"))
@@ -1757,9 +2012,16 @@ def infer_cfg_from_paths(files, cfg):
     prefix = prefix[:dash + 1] if dash > 0 else ""
     cfg["css_dir"] = css_dir
     cfg["theme_re"] = "^" + re.escape(prefix) + "[^/]+\\.css$"
-    assets = sorted({p.split("/")[0] for p in files
-                     if "/" in p and os.path.splitext(p)[1].lower() in FONT_EXTS
-                     and p.split("/")[0] != css_dir}
+    # 资源目录：含字体文件的顶层目录 + 名字带 font(s) 且含可安装资源的顶层目录
+    # （visonic 这类仓库把字体以 CSS 包的形式放在 visonic-fonts/ 下，目录里没有 ttf）
+    by_font_file = {p.split("/")[0] for p in files
+                    if "/" in p and os.path.splitext(p)[1].lower() in FONT_EXTS
+                    and p.split("/")[0] != css_dir}
+    by_name = {p.split("/")[0] for p in files
+               if "/" in p and p.split("/")[0] != css_dir
+               and re.search(r"fonts?", p.split("/")[0], re.IGNORECASE)
+               and os.path.splitext(p)[1].lower() in ASSET_INSTALL_EXTS}
+    assets = sorted(by_font_file | by_name
                     | {p for p in files
                        if "/" not in p and os.path.splitext(p)[1].lower() in FONT_EXTS})
     cfg["assets_dirs"] = assets
@@ -1767,18 +2029,60 @@ def infer_cfg_from_paths(files, cfg):
     return {"css_dir": css_dir, "theme_re": cfg["theme_re"], "assets_dirs": assets}
 
 
+def asset_match(rel, cfg):
+    """逻辑路径是否落在本仓库的资源位。assets_dirs 支持 fnmatch 通配（`*` 跨目录），
+    所以 `*fonts*` 能同时覆盖 `custom-fonts/` 与 `visonic-fonts/`，不必逐仓库写死目录名。"""
+    for pat in cfg.get("assets_dirs") or []:
+        pat = pat.rstrip("/")
+        if pat and (fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel, pat + "/*")):
+            return True
+    return False
+
+
+def _literal_assets(pat):
+    """目录扫描（接管/清理）只接受不含通配符的条目：`*fonts*` 这类宽模式若拿去扫
+    主题目录，会把别的仓库/用户的字体目录算成本仓库的占用范围。通配只用于「从安装包
+    挑选要写的文件」，写入后的归属由 installed.json 记录保证。"""
+    return not any(ch in pat for ch in "*?[")
+
+
 def install_set_from_zip(files, cfg):
-    """计算要写入主题目录的条目: (主题CSS逻辑路径列表, 资源文件逻辑路径列表)。"""
+    """计算要写入主题目录的条目: (主题CSS逻辑路径列表, 资源文件逻辑路径列表)。
+
+    两侧与清理侧（`_safe_rels`）同口径：桥接文件（`*.user.css`）既不算主题、也不作为
+    资源安装——它由仓库自带脚本生成、用来覆盖 Typora 内置主题，写进去却不在清理范围里
+    就会留下残留，让「卸载后恢复默认外观」不成立。
+
+    同一条目同时命中 css_dir 与 assets_dirs 时只算一次（按主题 CSS 写到主题目录根），
+    否则磁盘上会出现 `x.css` 与 `sub/x.css` 两份副本，卸载只能清掉登记的那一份。"""
     theme_re = re.compile(cfg["theme_re"])
     css_dir = cfg.get("css_dir") or ""
     css_items = [p for p in files
-                 if posixpath.dirname(p) == css_dir and theme_re.match(posixpath.basename(p))]
-    asset_items = []
-    for pat in cfg.get("assets_dirs") or []:
-        pats = (pat.rstrip("/"), pat.rstrip("/") + "/*")
-        asset_items += [p for p in files
-                        if fnmatch.fnmatch(p, pats[0]) or fnmatch.fnmatch(p, pats[1])]
+                 if posixpath.dirname(p) == css_dir
+                 and theme_re.match(posixpath.basename(p))
+                 and not is_bridge_name(p)]
+    css_set = set(css_items)
+    asset_items = [p for p in files
+                   if p not in css_set
+                   and asset_match(p, cfg)
+                   and os.path.splitext(p)[1].lower() in ASSET_INSTALL_EXTS
+                   and not is_bridge_name(p)]
     return css_items, sorted(set(asset_items))
+
+
+def scan_scope_for(cfg, files):
+    """本次会落盘的逻辑路径集合——安全检查只读这些文件，其余条目只按名字计数。
+    结构尚未推断时用临时配置推断一份（不落盘、不写配置）；推断失败返回 None，
+    调用方退回整包扫描（保守）。"""
+    probe = dict(cfg)
+    try:
+        if not probe.get("theme_re"):
+            inferred = infer_cfg_from_paths(files, probe)
+            probe.update({k: inferred[k] for k in ("css_dir", "theme_re", "assets_dirs")})
+        css_items, asset_items = install_set_from_zip(files, probe)
+    except Exception:
+        return None
+    return set(css_items) | set(asset_items)
 
 
 def bridge_text(cfg):
@@ -1798,6 +2102,43 @@ def bridge_is_ours(themes_dir, cfg):
         return posixpath.basename(b["import"]) in f.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
+
+
+BRIDGE_SUFFIX = ".user.css"
+
+
+def is_bridge_name(name):
+    """Typora 的内置主题覆盖文件（`<内置名>.user.css`，如 github.user.css）不是可选主题：
+    它只覆盖 Typora 自带样式，不进主题菜单。计数、接管、清理都不把它当主题——这类桥接
+    常见于带自安装脚本的仓库，属仓库私有约定，本工具不为其做适配，也不认领它。
+    唯一例外：仓库显式配置了同名桥接（cfg["bridge"]["file"]，由本工具生成）时，
+    清理范围要保留它——这由 `removal_set` 单独判断，与「是否算主题」无关。
+    只叫 `.user.css`（无基名）的隐藏文件不算桥接：它没有可覆盖的内置主题名。"""
+    base = posixpath.basename(name).lower()
+    return base != BRIDGE_SUFFIX and base.endswith(BRIDGE_SUFFIX)
+
+
+def _safe_rels(rels, cfg):
+    """过滤掉越界路径与不属于本工具的桥接文件（配置过的桥接保留在清理范围里）。"""
+    ours_bridge = ((cfg.get("bridge") or {}).get("file") or "").lower()
+    return sorted(r for r in rels
+                  if r and ".." not in r.split("/") and not r.startswith(("/", "\\"))
+                  and (not is_bridge_name(r) or posixpath.basename(r).lower() == ours_bridge))
+
+
+def manifest_theme_count(cfg, rd):
+    """基准清单里本仓库的主题 CSS 数量（排除桥接文件）。无清单或尚无结构时返回 None。"""
+    data = load_json_if_exists(rd / "manifest.json") or {}
+    files = data.get("files") or []
+    if not files or not cfg.get("theme_re"):
+        return None
+    rx = re.compile(cfg["theme_re"])
+    css_dir = cfg.get("css_dir") or ""
+    n = sum(1 for p in files
+            if posixpath.dirname(p) == css_dir
+            and rx.match(posixpath.basename(p))
+            and not is_bridge_name(p))
+    return n or None
 
 
 def new_backup_dir(themes_dir, cfg, suffix=""):
@@ -1826,8 +2167,7 @@ def removal_set(cfg, themes_dir):
         b = cfg.get("bridge")
         if b and (themes_dir / b["file"]).exists() and bridge_is_ours(themes_dir, cfg):
             rels.add(b["file"])
-        return sorted(r for r in rels if r and ".." not in r.split("/")
-                      and not r.startswith(("/", "\\")))
+        return _safe_rels(rels, cfg)
     if cfg.get("manual_matched"):
         # 标记仍在而记录缺失/损坏：绝不静默回退到模式扩展——推断出的 theme_re
         # 可能极宽（如 ^[^/]+\\.css$），按模式清空/卸载会波及其他仓库的主题
@@ -1840,6 +2180,8 @@ def removal_set(cfg, themes_dir):
             if re.match(theme_re, p.name):
                 rels.add(p.name)
     for pat in cfg.get("assets_dirs") or []:
+        if not _literal_assets(pat):
+            continue  # 同上：通配模式不参与目录扫描
         for p in themes_dir.glob(pat.rstrip("/") + "/*"):
             rels.add(p.relative_to(themes_dir).as_posix())
         top = themes_dir / pat.rstrip("/")
@@ -1848,8 +2190,7 @@ def removal_set(cfg, themes_dir):
     b = cfg.get("bridge")
     if b and (themes_dir / b["file"]).exists() and bridge_is_ours(themes_dir, cfg):
         rels.add(b["file"])
-    return sorted(r for r in rels if r and ".." not in r.split("/")
-                  and not r.startswith(("/", "\\")))
+    return _safe_rels(rels, cfg)
 
 
 def backup_and_remove(themes_dir, rels, ensure_backup, log=print):
@@ -1901,6 +2242,10 @@ def write_install_set(zip_path, top_name, css_items, asset_items, themes_dir):
         for logical in sorted(set(asset_items)):
             if logical not in name_map:
                 continue
+            # 第二道防线：资源位只允许 ASSET_INSTALL_EXTS（install_set_from_zip 已过滤，
+            # 走到这里说明调用方绕过了安装集），脚本/文档/可执行一律拒绝落盘。
+            if os.path.splitext(logical)[1].lower() not in ASSET_INSTALL_EXTS:
+                raise RuntimeError(t("err_asset_type", name=logical))
             target = themes_dir / Path(*logical.split("/"))
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(arc.read(name_map[logical]))
@@ -1962,6 +2307,107 @@ def findings_table(rep, findings):
         loc = ", ".join(str(x) for x in v["lines"][:8]) + ("…" if v["n"] > 8 else "")
         rep.add("| `%s` | %s | %s | %s |" % (fname, sev, desc,
                                              t("findings_line_no", lines=loc or "-")))
+
+
+def _names_for_report(names, limit=12):
+    """报告里的文件名清单：超过 limit 个只列前若干个并注明总数，避免超长行。"""
+    names = sorted(names)
+    shown = ", ".join("`%s`" % n for n in names[:limit])
+    return shown + (t("names_more", n=len(names) - limit) if len(names) > limit else "")
+
+
+def report_security_section(rep, stats, findings, scan_scope="themes", install_count=None):
+    """「安全检查」章节：扫描范围 / 安装集分类统计 / 白名单提醒 / 行为检查 / 发现项表。
+    常规安装与手动匹配流程共用，保证两侧报告口径一致。
+
+    `install_count` 是本次会写进主题目录的条目数（调用方由安装集算出）。不能拿
+    `stats["scanned"]` 顶替：它表示「读了内容的文件数」，全包扫描时包含根本不安装的
+    文档/演示页，写成「将安装 N 个」会直接把安装范围说错。"""
+    rep.section(t("sec3_title"))
+    if scan_scope == "all":
+        rep.add(t("sec3_scope_all"))
+        if install_count is not None:
+            rep.add(t("sec3_summary_all", files=stats["files"], installed=install_count,
+                      whitelist=len(stats["whitelist"])))
+        rep.add(t("sec3_scanned_all", scanned=stats["scanned"], css=stats["css"],
+                  fonts=stats["fonts"], assets=stats["assets"], other=len(stats["other"])))
+    else:
+        rep.add(t("sec3_scope_themes"))
+        rep.add(t("sec3_summary", files=stats["files"],
+                  installed=stats["scanned"] if install_count is None else install_count,
+                  css=stats["css"], fonts=stats["fonts"], assets=stats["assets"],
+                  whitelist=len(stats["whitelist"])))
+        if stats["skipped"]:
+            rep.add(t("sec3_skipped", n=stats["skipped"]))
+    # 完整性状态由 security_scan 直接给出（不要用「BLOCK 且 text 为空」反推：
+    # 那是实现细节，任何 BLOCK 项都应判为不通过）
+    rep.add(t("sec3_integrity_ok") if stats.get("integrity_ok", True)
+            else t("sec3_integrity_bad"))
+    if stats["whitelist"]:
+        rep.add(t("sec3_whitelist", names=_names_for_report(stats["whitelist"])))
+    if stats["remote_hosts"]:
+        rep.add(t("sec3_remote", hosts=", ".join(sorted(stats["remote_hosts"]))))
+        if stats["remote_files"]:
+            rep.add(t("sec3_remote_files", names=_names_for_report(stats["remote_files"])))
+    if stats["unsafe"]:
+        rep.add(t("sec3_unsafe", n=len(stats["unsafe"])))
+    elif not stats["other"] and not stats["other_unscanned"]:
+        rep.add(t("sec3_other_none"))
+    else:
+        rep.add(t("sec3_other_clean", n=len(stats["other"])))
+    if stats["other_unscanned"]:
+        rep.add(t("sec3_other_unscanned", n=stats["other_unscanned"]))
+    rep.add()
+    if findings:
+        findings_table(rep, findings)
+    rep.add()
+
+
+def pending_risks(stats, approved_remote_hosts, allow_unsafe):
+    """尚未获得同意的风险：([未同意的 CSS/资源远程主机], [不安全行为发现项])。
+    两类都为空即无风险，可直接安装。"""
+    hosts = sorted(stats["remote_hosts"] - set(approved_remote_hosts or ()))
+    unsafe = [] if allow_unsafe else list(stats["unsafe"])
+    return hosts, unsafe
+
+
+def security_pause(rep, result, version, hosts, pending_hosts, unsafe,
+                   remote_files=(), log=print):
+    """统一安全确认门：CSS/资源外联、其他文件不安全行为（或两者同时）都在任何写入
+    之前**一次性**暂停（EXIT_CONFIRM），只产生一个弹窗。result 里带
+    `confirmation_kind`（remote / unsafe / both）、主机清单、命中明细与安装选项，
+    前端据此切换标题、说明与按钮文案；CLI 对应 --allow-remote-host / --allow-unsafe。
+    `hosts` 是本次安装会连接的全部主机（供核对），`pending_hosts` 是其中尚未同意的
+    部分（决定是否暂停、哪类风险、以及同意时该授予哪些主机）。返回 (退出码, result)。
+
+    注意 allow_unsafe 的一次性语义：一旦为真即清空全部行为命中（不像主机那样要求
+    「仅覆盖本次列出的」）——因为行为命中是本次安装包的快照，而主机同意会被记住并在
+    后续版本里逐次对比，这是有意的不对称。"""
+    kind = "both" if pending_hosts and unsafe else ("remote" if pending_hosts else "unsafe")
+    hosts = sorted(hosts)
+    files = sorted({f["file"] for f in unsafe})
+    hosts_txt = ", ".join(hosts)
+    files_txt = ", ".join("`%s`" % f for f in files)
+    if kind == "both":
+        msg = t("sec_confirm_both_msg", hosts=hosts_txt, files=files_txt)
+        cli = t("sec_confirm_both_cli")
+    elif kind == "remote":
+        msg = t("remote_confirm_msg", hosts=hosts_txt)
+        cli = t("remote_confirm_cli")
+    else:
+        msg = t("unsafe_confirm_msg", files=files_txt)
+        cli = t("unsafe_confirm_cli")
+    result.update({"security_confirmation_required": True, "confirmation_kind": kind,
+                   "remote_hosts": hosts, "remote_pending": sorted(pending_hosts),
+                   "remote_files": sorted(remote_files),
+                   "unsafe_files": files, "unsafe_file_count": len(files),
+                   "unsafe_hit_count": len(unsafe),
+                   "unsafe_details": unsafe[:UNSAFE_MODAL_MAX],
+                   "version": version, "exit_code": EXIT_CONFIRM, "message": msg})
+    log(msg)
+    log(cli)
+    rep.finish("⏸️ " + msg, EXIT_CONFIRM)
+    return EXIT_CONFIRM, result
 
 
 # ------------------------------------------------------------ 主流程: 安装 ----
@@ -2120,24 +2566,30 @@ def acquire_package(cfg, meta, rd, keep_zips, log=print, rep=None):
 
 
 def run_install(cfg, mode="merge", update_manifest=False, keep_zips=None, log=print,
-                approved_remote_hosts=None):
+                approved_remote_hosts=None, allow_unsafe=False, scan_scope=None):
     """完整流水线。返回 (退出码, 结果 dict 供界面展示)。
     手动匹配仓库（manual_matched 标记且 tracked 记录在）路由到基于记录的
     特化流程 run_matched_update——不重新解析安装包结构、不做清单比对、
-    不按模式重推占用范围。"""
+    不按模式重推占用范围。
+    allow_unsafe=True 表示用户已选择「安全安装/升级」（其他文件存在联网等不安全
+    行为时仍继续）；未确认时遇到此类文件即暂停并返回 EXIT_CONFIRM。
+    scan_scope：themes（默认，只读会安装的主题文件）/ all（整包扫描）；None 取
+    settings.scan_scope。"""
     if cfg.get("manual_matched"):
         installed = load_json_if_exists(repo_dir(cfg) / "installed.json") or {}
         if installed.get("mode") == "matched" and installed.get("tracked"):
             return run_matched_update(cfg, mode=mode, update_manifest=update_manifest,
                                       keep_zips=keep_zips, log=log,
-                                      approved_remote_hosts=approved_remote_hosts)
+                                      approved_remote_hosts=approved_remote_hosts,
+                                      allow_unsafe=allow_unsafe)
         # 标记在而记录缺失/损坏：拒绝静默回退常规流程——常规 clean/卸载按
         # theme_re/assets_dirs 模式取占用范围，推断模式可能波及其他仓库主题。
         # 明确报错，等待人工处置（重新 match 重建记录，或 remove 移除仓库）
         rep = Report(cfg, t("sub_merge") if mode == "merge" else t("sub_clean"))
         result = {"ok": False, "exit_code": EXIT_DOWNLOAD, "message": "",
                   "install_options": {"mode": mode, "update_manifest": update_manifest,
-                                      "approved_remote_hosts": approved_remote_hosts}}
+                                      "approved_remote_hosts": approved_remote_hosts,
+                                      "allow_unsafe": bool(allow_unsafe)}}
         msg = t("err_matched_records_gone", id=cfg["id"])
         rep.section(t("report_error_section"))
         rep.add("❌ %s" % msg)
@@ -2151,15 +2603,21 @@ def run_install(cfg, mode="merge", update_manifest=False, keep_zips=None, log=pr
         return EXIT_DOWNLOAD, result
     approved_remote_hosts = sorted({normalize_host(host)
                                     for host in (approved_remote_hosts or [])} - {""})
+    allow_unsafe = bool(allow_unsafe)
     cfg_all = load_config()
     if keep_zips is None:
         keep_zips = int(cfg_all["settings"].get("keep_zips", 2))
+    if scan_scope is None:
+        scan_scope = cfg_all["settings"].get("scan_scope", "themes")
+    if scan_scope not in SCAN_SCOPES:  # 配置被手改成非法值时退回默认，不阻断安装
+        scan_scope = "themes"
     rd = repo_dir(cfg)
     rep = Report(cfg, t("sub_merge") if mode == "merge" else t("sub_clean"))
     result = {"ok": False, "exit_code": EXIT_INSTALL, "manifest_mismatch": False,
               "added": [], "removed": [], "message": "",
               "install_options": {"mode": mode, "update_manifest": update_manifest,
-                                  "approved_remote_hosts": approved_remote_hosts}}
+                                  "approved_remote_hosts": approved_remote_hosts,
+                                  "allow_unsafe": allow_unsafe, "scan_scope": scan_scope}}
     try:
         # ---- 1. 获取安装包（release 压缩包 → release 附件散文件 → 源码树）----
         log(t("step_release"))
@@ -2167,57 +2625,48 @@ def run_install(cfg, mode="merge", update_manifest=False, keep_zips=None, log=pr
         pkg = acquire_package(cfg, meta, rd, keep_zips, log, rep)
         zip_path, tag = pkg["zip_path"], pkg["tag"]
 
-        # ---- 2. 安全检查 ----
+        # ---- 2. 安全检查（默认只读会安装的文件；可选全包扫描）----
         log(t("step_scan", name=pkg["label"]))
         try:
-            passed, findings, stats = security_scan(zip_path, cfg, log)
+            # 安装集只算一次：既是 scoped 扫描的读取范围，也是报告里「将安装 N 个」的来源
+            install_paths = scan_scope_for(cfg, pkg["files"])
+            passed, findings, stats = security_scan(zip_path, cfg, log,
+                                                    top_name=pkg["top_name"],
+                                                    scope=None if scan_scope == "all"
+                                                    else install_paths)
         except (zipfile.BadZipFile, tarfile.TarError):
             zip_path.unlink(missing_ok=True)
             raise RuntimeError(t("bad_archive"))
-        rep.section(t("sec3_title"))
-        rep.add(t("sec3_summary",
-                  files=stats["files"], css=stats["css"], fonts=stats["fonts"],
-                  scripts=len(stats["scripts"]),
-                  script_names=((" (%s)" % ", ".join("`%s`" % os.path.basename(s)
-                                                     for s in stats["scripts"]))
-                                if stats["scripts"] else ""),
-                  bat=stats["skipped_bat"]))
-        rep.add(t("sec3_integrity_bad")
-                if any(f["sev"] == "BLOCK" and not f["text"] for f in findings)
-                else t("sec3_integrity_ok"))
-        if stats["remote_hosts"]:
-            rep.add(t("sec3_remote", hosts=", ".join(sorted(stats["remote_hosts"]))))
-        rep.add()
-        if findings:
-            findings_table(rep, findings)
-        else:
-            rep.add(t("sec3_clean"))
-        rep.add()
+        report_security_section(rep, stats, findings, scan_scope,
+                                None if install_paths is None else len(install_paths))
+        if stats["whitelist"]:
+            log(t("sec3_whitelist_log", n=len(stats["whitelist"])))
         n_block = sum(1 for f in findings if f["sev"] == "BLOCK")
-        n_warn = sum(1 for f in findings if f["sev"] == "WARN")
         if not passed:
-            rep.add(t("sec3_fail_line", block=n_block, warn=n_warn))
+            rep.add(t("sec3_fail_line", block=n_block))
             log(t("sec3_fail_log", n=n_block))
             msg = t("sec3_fail_msg", n=n_block)
             result.update({"message": msg})
             rep.finish(t("sec3_fail_finish", msg=msg), EXIT_SECURITY)
             result["exit_code"] = EXIT_SECURITY
             return EXIT_SECURITY, result
-        rep.add(t("sec3_pass_line", warn=n_warn))
-        log(t("sec3_pass_log", n=n_warn))
+        pending_hosts, unsafe = pending_risks(stats, approved_remote_hosts, allow_unsafe)
+        rep.add(t("sec3_pass_pending") if (pending_hosts or unsafe) else t("sec3_pass_line"))
+        log(t("sec3_pass_log"))
         rep.add()
 
-        # 同意仅覆盖本次明确列出的主机；重试时如上游增加主机，必须再次确认。
-        # 在推断/保存配置、重建基准清单、清空旧主题或写入主题目录之前暂停。
-        if stats["remote_hosts"] - set(approved_remote_hosts):
-            hosts = sorted(stats["remote_hosts"])
-            msg = t("remote_confirm_msg", hosts=", ".join(hosts))
-            result.update({"remote_confirmation_required": True, "remote_hosts": hosts,
-                           "version": tag, "exit_code": EXIT_CONFIRM, "message": msg})
-            log(msg)
-            log(t("remote_confirm_cli"))
-            rep.finish("⚠️ " + msg, EXIT_CONFIRM)
-            return EXIT_CONFIRM, result
+        # 统一安全确认门：CSS/资源外联与「其他文件」不安全行为（或两者同时）合并为
+        # 一次暂停、一个弹窗。在推断/保存配置、重建基准清单、清空旧主题或写入主题
+        # 目录之前暂停。
+        if pending_hosts or unsafe:
+            return security_pause(rep, result, tag, stats["remote_hosts"], pending_hosts,
+                                  unsafe, stats["remote_files"], log)
+        if stats["unsafe"]:  # 用户已在弹窗里确认「安全安装/升级」
+            rep.add(t("unsafe_confirmed"))
+            rep.add()
+        if stats["remote_hosts"]:  # 用户已同意本次列出的全部远程主机
+            rep.add(t("remote_confirmed", hosts=", ".join(sorted(stats["remote_hosts"]))))
+            rep.add()
 
         # ---- 3. 结构推断 / 清单比对 ----
         zip_files, top_name = pkg["files"], pkg["top_name"]
@@ -2346,16 +2795,21 @@ def run_install(cfg, mode="merge", update_manifest=False, keep_zips=None, log=pr
 
         # ---- 5. 验证与记录 ----
         log(t("step_verify"))
-        theme_re = re.compile(cfg["theme_re"])
-        installed_themes = sorted(p.name for p in themes_dir.glob("*.css")
-                                  if theme_re.match(p.name))
+        # 主题数口径 = 本次安装集里实际就位的主题 CSS；不数目录里的其他 *.css
+        # （桥接文件、其他仓库主题、用户自己的 CSS 都不算）。
+        theme_names = sorted(posixpath.basename(p) for p in css_items
+                             if not is_bridge_name(p))
+        installed_themes = [n for n in theme_names if (themes_dir / n).exists()]
         rep.section(t("sec7_title"))
         min_themes = cfg.get("min_themes")
-        if min_themes is None:  # 首次安装以本次安装集为准回填门槛
-            min_themes = len(css_items)
+        if min_themes is None or min_themes > len(theme_names):
+            old_min = min_themes
+            min_themes = len(theme_names)
             cfg["min_themes"] = min_themes
             update_repo_cfg(cfg)
-        rep.add(t("sec7_count", re=cfg["theme_re"], n=len(installed_themes), min=min_themes))
+            if old_min is not None:  # 旧基线可能把桥接等非主题 CSS 计了进去
+                log(t("baseline_adjusted", old=old_min, new=min_themes))
+        rep.add(t("sec7_count", n=len(installed_themes), min=min_themes))
         if installed_themes:
             rep.add(t("sec7_themes", names=", ".join(n[:-4] for n in installed_themes)))
         if b:
@@ -2513,7 +2967,7 @@ def _tracked_file_hash(path, kind):
 
 
 def run_matched_update(cfg, mode="merge", update_manifest=False, keep_zips=None,
-                       log=print, approved_remote_hosts=None):
+                       log=print, approved_remote_hosts=None, allow_unsafe=False):
     """手动匹配仓库的特化安装/更新流程：完全基于 installed.json 的 tracked 记录。
     · 占用范围 = 记录的 files（不做 theme_re/assets_dirs 模式扩展）；
     · merge 逐文件三方可比「记录哈希 / 仓库侧当前哈希 / 本地文件哈希」：
@@ -2522,18 +2976,20 @@ def run_matched_update(cfg, mode="merge", update_manifest=False, keep_zips=None,
     · clean（清空重装）= 记录范围全部先备份移除，再一律按上游内容重写
       （含上游未变化的文件——只清不装是错误行为）；上游已无对应内容时移除后
       即结束；桥接文件与常规安装同语义重新生成；
-    · 待写文件组 staging 包走完整安全检查（脚本规则 + CSS 远程主机确认门，
-      退出码语义与常规流程一致，任何写入之前暂停）；
+    · 待写文件组 staging 包走完整安全检查（白名单统计 + CSS 远程主机确认门 +
+      不安全行为确认门，退出码语义与常规流程一致，任何写入之前暂停）；
     · 成功后刷新记录（写入项记新哈希，保留项维持原记录，上游移除项剔除）。
     不做安装包结构解析与清单比对——结构即记录。"""
     approved_remote_hosts = sorted({normalize_host(host)
                                     for host in (approved_remote_hosts or [])} - {""})
+    allow_unsafe = bool(allow_unsafe)
     rd = repo_dir(cfg)
     rep = Report(cfg, t("sub_merge") if mode == "merge" else t("sub_clean"))
     result = {"ok": False, "exit_code": EXIT_INSTALL, "manifest_mismatch": False,
               "added": [], "removed": [], "message": "",
               "install_options": {"mode": mode, "update_manifest": False,
-                                  "approved_remote_hosts": approved_remote_hosts}}
+                                  "approved_remote_hosts": approved_remote_hosts,
+                                  "allow_unsafe": allow_unsafe}}
     try:
         installed = load_json_if_exists(rd / "installed.json") or {}
         tracked = installed.get("tracked") or {}
@@ -2618,41 +3074,30 @@ def run_matched_update(cfg, mode="merge", update_manifest=False, keep_zips=None,
         staging = rd / "zips" / (cur["version"] or "scan") / "package.zip"
         build_staging_zip(staging, [(p, st["data"]) for p, (_rel, st)
                                     in sorted(plan_write.items())])
-        passed, findings, stats = security_scan(staging, cfg, log)
-        rep.section(t("sec3_title"))
-        rep.add(t("sec3_summary",
-                  files=stats["files"], css=stats["css"], fonts=stats["fonts"],
-                  scripts=len(stats["scripts"]),
-                  script_names=((" (%s)" % ", ".join("`%s`" % os.path.basename(s)
-                                                     for s in stats["scripts"]))
-                                if stats["scripts"] else ""),
-                  bat=stats["skipped_bat"]))
-        if stats["remote_hosts"]:
-            rep.add(t("sec3_remote", hosts=", ".join(sorted(stats["remote_hosts"]))))
-        rep.add()
-        if findings:
-            findings_table(rep, findings)
+        passed, findings, stats = security_scan(staging, cfg, log, top_name=None)
+        report_security_section(rep, stats, findings)
+        if stats["whitelist"]:
+            log(t("sec3_whitelist_log", n=len(stats["whitelist"])))
         n_block = sum(1 for f in findings if f["sev"] == "BLOCK")
-        n_warn = sum(1 for f in findings if f["sev"] == "WARN")
         if not passed:
-            rep.add(t("sec3_fail_line", block=n_block, warn=n_warn))
+            rep.add(t("sec3_fail_line", block=n_block))
             log(t("sec3_fail_log", n=n_block))
             msg = t("sec3_fail_msg", n=n_block)
             result.update({"message": msg})
             rep.finish(t("sec3_fail_finish", msg=msg), EXIT_SECURITY)
             return EXIT_SECURITY, result
-        rep.add(t("sec3_pass_line", warn=n_warn))
-        # 远程主机确认门：任何写入之前暂停（与常规流程同语义、同退出码）
-        if stats["remote_hosts"] - set(approved_remote_hosts):
-            hosts = sorted(stats["remote_hosts"])
-            msg = t("remote_confirm_msg", hosts=", ".join(hosts))
-            result.update({"remote_confirmation_required": True, "remote_hosts": hosts,
-                           "version": cur["version"], "exit_code": EXIT_CONFIRM,
-                           "message": msg})
-            log(msg)
-            log(t("remote_confirm_cli"))
-            rep.finish("⚠️ " + msg, EXIT_CONFIRM)
-            return EXIT_CONFIRM, result
+        pending_hosts, unsafe = pending_risks(stats, approved_remote_hosts, allow_unsafe)
+        rep.add(t("sec3_pass_pending") if (pending_hosts or unsafe) else t("sec3_pass_line"))
+        # 统一安全确认门：与常规流程同语义、同退出码，只弹一次窗
+        if pending_hosts or unsafe:
+            return security_pause(rep, result, cur["version"], stats["remote_hosts"],
+                                  pending_hosts, unsafe, stats["remote_files"], log)
+        if stats["unsafe"]:
+            rep.add(t("unsafe_confirmed"))
+            rep.add()
+        if stats["remote_hosts"]:
+            rep.add(t("remote_confirmed", hosts=", ".join(sorted(stats["remote_hosts"]))))
+            rep.add()
 
         # ---- 4. 写入主题目录并刷新记录 ----
         log(t("matched_step_write"))
@@ -2737,7 +3182,8 @@ def run_matched_update(cfg, mode="merge", update_manifest=False, keep_zips=None,
         })
 
         theme_re = re.compile(cfg["theme_re"]) if cfg.get("theme_re") else None
-        n_css = (sum(1 for p in themes_dir.glob("*.css") if theme_re.match(p.name))
+        n_css = (sum(1 for p in themes_dir.glob("*.css")
+                     if theme_re.match(p.name) and not is_bridge_name(p.name))
                  if theme_re else len(wrote))
         min_themes = cfg.get("min_themes") or 1
         rep.add(t("mwrite_done", n=len(wrote), dir=themes_dir,
@@ -3076,10 +3522,12 @@ def present_footprint(cfg, themes_dir):
     theme_re = cfg.get("theme_re")
     if theme_re:
         for p in themes_dir.glob("*.css"):
-            if re.match(theme_re, p.name):
+            if re.match(theme_re, p.name) and not is_bridge_name(p.name):
                 rels.add(p.name)
                 n_css += 1
     for pat in cfg.get("assets_dirs") or []:
+        if not _literal_assets(pat):
+            continue  # 通配只用于挑选安装内容；占用范围靠记录，避免误伤其他仓库
         top = pat.rstrip("/")
         for p in themes_dir.glob(top + "/*"):
             rels.add(p.relative_to(themes_dir).as_posix())
@@ -3089,8 +3537,7 @@ def present_footprint(cfg, themes_dir):
     b = cfg.get("bridge")
     if b and bridge_is_ours(themes_dir, cfg):
         rels.add(b["file"])
-    return sorted(r for r in rels if r and ".." not in r.split("/")
-                  and not r.startswith(("/", "\\"))), n_css
+    return _safe_rels(rels, cfg), n_css
 
 
 def infer_cfg_from_local(cfg, log=print):
@@ -3110,7 +3557,7 @@ def infer_cfg_from_local(cfg, log=print):
             if not archived:
                 continue
             try:
-                files, _top = zip_logical_files(archived[0])
+                files, _top = archive_logical_files(archived[0])
             except Exception:
                 continue
             tag, src = v.name, t("src_zip_archive", tag=v.name)
@@ -3122,7 +3569,7 @@ def infer_cfg_from_local(cfg, log=print):
     if files is None:
         return None, None
     try:
-        infer_cfg_from_zip(files, cfg)
+        infer_cfg_from_paths(files, cfg)
     except RuntimeError as exc:
         log(t("infer_local_fail", src=src, exc=exc))
         return None, None
@@ -3194,8 +3641,13 @@ def try_adopt(cfg, zip_files=None, zip_tag=None, log=print):
     if version is None:
         version = _guess_installed_version(cfg, rd, present, zip_files, zip_tag, log)
     if cfg.get("min_themes") is None:
-        cfg["min_themes"] = n_css
-        update_repo_cfg(cfg)
+        # 基线只认基准清单里的主题数（安装包口径）。接管时目录里还有桥接、其他仓库
+        # 主题、用户自己的 CSS，按目录计数会把它们算进来；清单缺失就留空，等首次
+        # 安装按安装集回填。
+        base = manifest_theme_count(cfg, rd)
+        if base:
+            cfg["min_themes"] = base
+            update_repo_cfg(cfg)
     rd.mkdir(parents=True, exist_ok=True)
     write_json_atomic(rd / "installed.json", {
         "version": version,
@@ -3589,7 +4041,8 @@ def repo_overview(cfg, themes_dir=None, root_css=None):
             root_css = [p.name for p in themes_dir.glob("*.css")]
         else:
             root_css = []
-    n = sum(1 for name in root_css if re.match(cfg["theme_re"], name)) \
+    n = sum(1 for name in root_css
+            if re.match(cfg["theme_re"], name) and not is_bridge_name(name)) \
         if (cfg.get("theme_re") and root_css) else 0
     return {
         "id": cfg["id"], "name": cfg["name"], "slug": slug(cfg),
@@ -3773,7 +4226,14 @@ class UiHandler(http.server.BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             return self._serve_ui()
         if path == "/api/state":
-            cfg_all = load_config()
+            config_error = ""
+            try:
+                cfg_all = load_config()
+            except RuntimeError as exc:
+                # 注册表损坏时也要能进控制台：给出默认设置与空列表，
+                # 由界面提示「恢复默认设置」（POST /api/config/reset）
+                cfg_all = {"settings": dict(DEFAULT_SETTINGS), "repos": {}}
+                config_error = str(exc)
             themes_dir = detect_themes_dir_safe()
             root_css = ([p.name for p in themes_dir.glob("*.css")]
                         if themes_dir and themes_dir.is_dir() else [])
@@ -3781,6 +4241,8 @@ class UiHandler(http.server.BaseHTTPRequestHandler):
                 "themes_dir": str(themes_dir or ""),
                 "busy": JOBS.busy(),
                 "keep_zips": cfg_all["settings"].get("keep_zips", 2),
+                "scan_scope": cfg_all["settings"].get("scan_scope", "themes"),
+                "config_error": config_error,
                 "lang": CURRENT_LANG,
                 "repos": [repo_overview(c, themes_dir, root_css)
                           for c in cfg_all["repos"].values()],
@@ -3821,6 +4283,21 @@ class UiHandler(http.server.BaseHTTPRequestHandler):
                     return self._json({"error": t("err_lang_invalid",
                                                   langs="/".join(LANGS))}, 400)
                 return self._json({"ok": True, "lang": set_lang(raw, persist=True)})
+            if path == "/api/settings":
+                scope = body.get("scan_scope")
+                if scope is not None and scope not in SCAN_SCOPES:
+                    return self._json({"error": t("err_bad_scan_scope")}, 400)
+                if scope is None:  # 没有要改的项：只回报当前值，不产生一次无意义写入
+                    return self._json({"ok": True, "scan_scope":
+                                       load_config()["settings"].get("scan_scope", "themes")})
+                settings = update_settings({"scan_scope": scope})
+                return self._json({"ok": True,
+                                   "scan_scope": settings.get("scan_scope", "themes")})
+            if path == "/api/config/reset":
+                mode = body.get("mode", "settings")
+                if mode not in ("settings", "full"):
+                    return self._json({"error": t("err_bad_reset_mode")}, 400)
+                return self._json(reset_config(mode))
             if path == "/api/repos":
                 cfg = add_repo(body.get("url", ""), body.get("name") or None)
                 return self._json({"ok": True, "repo": repo_overview(cfg)})
@@ -3850,9 +4327,17 @@ class UiHandler(http.server.BaseHTTPRequestHandler):
                     approved_hosts = body.get("approved_remote_hosts", [])
                     if not isinstance(approved_hosts, list) or any(not isinstance(h, str) for h in approved_hosts):
                         return self._json({"error": t("err_remote_hosts")}, 400)
+                    allow_unsafe = body.get("allow_unsafe", False)
+                    if not isinstance(allow_unsafe, bool):
+                        return self._json({"error": t("err_allow_unsafe")}, 400)
+                    scan_scope = body.get("scan_scope")
+                    if scan_scope is not None and scan_scope not in SCAN_SCOPES:
+                        return self._json({"error": t("err_bad_scan_scope")}, 400)
                     fn = lambda log: run_install(cfg, mode=mode,
                                                  update_manifest=bool(body.get("update_manifest")),
                                                  approved_remote_hosts=approved_hosts,
+                                                 allow_unsafe=allow_unsafe,
+                                                 scan_scope=scan_scope,
                                                  log=log)
                 if not JOBS.start(action, repo_id, fn):
                     return self._json({"error": t("err_busy")}, 409)
@@ -3978,10 +4463,20 @@ def cmd_install(args):
     rc, result = run_install(cfg, mode=args.mode,
                              update_manifest=args.update_manifest,
                              keep_zips=args.keep_zips,
-                             approved_remote_hosts=args.allow_remote_host)
+                             approved_remote_hosts=args.allow_remote_host,
+                             allow_unsafe=args.allow_unsafe,
+                             scan_scope=args.scan_scope)
     if result.get("message"):
         print(result["message"])
     return rc
+
+
+def cmd_reset_config(args):
+    res = reset_config("full" if args.full else "settings")
+    print(t("reset_done",
+            mode=t("reset_mode_full") if res["mode"] == "full" else t("reset_mode_settings"),
+            backup=res["backup"] or t("reset_backup_none")))
+    return EXIT_OK
 
 
 def cmd_uninstall(args):
@@ -4061,8 +4556,12 @@ def main():
                        help=t("help_update_manifest"))
     p_ins.add_argument("--allow-remote-host", action="append", default=[], metavar="HOST",
                        help=t("help_allow_remote_host"))
+    p_ins.add_argument("--allow-unsafe", action="store_true",
+                       help=t("help_allow_unsafe"))
     p_ins.add_argument("--keep-zips", type=int, default=None, metavar="N",
                        help=t("help_keep_zips"))
+    p_ins.add_argument("--scan-scope", choices=list(SCAN_SCOPES), default=None,
+                       help=t("help_scan_scope"))
     p_ins.set_defaults(func=cmd_install)
 
     p_un = sub.add_parser("uninstall", help=t("help_uninstall"))
@@ -4085,6 +4584,10 @@ def main():
     p_rm.set_defaults(func=cmd_remove)
 
     sub.add_parser("themes-dir", help=t("help_themes_dir"))
+
+    p_reset = sub.add_parser("reset-config", help=t("help_reset_config"))
+    p_reset.add_argument("--full", action="store_true", help=t("help_reset_full"))
+    p_reset.set_defaults(func=cmd_reset_config)
 
     args = parser.parse_args()
     _setup_console()
