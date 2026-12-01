@@ -11,6 +11,8 @@
     --warn:#d29922; --danger:#f85149; --radius:12px;
   }
   *{box-sizing:border-box}
+  /* 间距标尺：8=紧凑控件间距 · 12=段落间距 · 16=面板内边距/面板间距。
+     新增样式请落在这三个值上，别再出现 9/10/14/18 这类零散数字。 */
   body{margin:0;background:var(--bg);color:var(--fg);
        font:14px/1.6 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
   header{display:flex;align-items:center;gap:16px;padding:14px 22px;
@@ -20,50 +22,51 @@
   header h1 .dot{color:var(--accent)}
   header .meta{color:var(--dim);font-size:12px;flex:1;min-width:0;
                overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  main{max-width:1000px;margin:0 auto;padding:20px 22px 60px}
+  main{max-width:1000px;margin:0 auto;padding:16px 22px 56px}
   button{font:inherit;color:var(--fg);background:var(--panel2);border:1px solid var(--line);
-         border-radius:8px;padding:5px 12px;cursor:pointer;transition:.15s}
+         border-radius:8px;padding:6px 12px;cursor:pointer;transition:.15s}
   button:hover{border-color:var(--accent);color:#fff}
   button:disabled{opacity:.45;cursor:not-allowed}
   button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
   button.primary:hover{filter:brightness(1.1)}
   button.ghost{background:transparent}
   button.danger:hover{border-color:var(--danger);color:var(--danger)}
-  .repos{display:grid;gap:14px}
+  .repos{display:grid;gap:16px}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
-        padding:16px 18px}
-  .card .head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+        padding:16px}
+  .card .head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
   .card .head .name{font-size:16px;font-weight:600}
   .card .head .slug{color:var(--dim);font-size:12px;text-decoration:none}
   .card .head .slug:hover{color:var(--accent)}
-  .chips{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
   .chip{font-size:12px;padding:2px 10px;border-radius:999px;border:1px solid var(--line);
         color:var(--dim);background:var(--panel2)}
   .chip.ok{color:var(--ok);border-color:rgba(63,185,80,.4)}
   .chip.warn{color:var(--warn);border-color:rgba(210,153,34,.4)}
   .chip.err{color:var(--danger);border-color:rgba(248,81,73,.4)}
   .chip.acc{color:var(--accent);border-color:rgba(79,140,255,.4)}
-  .card .note{color:var(--dim);font-size:12px;margin-top:8px}
-  .actions{display:flex;gap:8px;flex-wrap:wrap}
-  .banner{margin:10px 0 0;padding:8px 12px;border-radius:8px;font-size:13px;display:none}
+  /* 按钮行统一上边距：无论上面是 chips 还是结果横幅，与上一段的间距都是 12px
+     （相邻块级外边距折叠，所以两处都写 12 不会叠加） */
+  .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+  .banner{margin:12px 0 0;padding:9px 12px;border-radius:8px;font-size:13px;display:none}
   .banner.ok{display:block;background:rgba(63,185,80,.1);color:var(--ok)}
   .banner.err{display:block;background:rgba(248,81,73,.1);color:var(--danger)}
   .banner.warn{display:block;background:rgba(210,153,34,.1);color:var(--warn)}
-  .security-warning{border:1px solid var(--warn);border-radius:8px;padding:12px 14px;
+  .security-warning{border:1px solid var(--warn);border-radius:var(--radius);padding:14px 16px;
                     margin:0 0 16px;color:var(--warn);background:rgba(210,153,34,.08)}
   .remote-hosts{font:14px/1.8 Consolas,monospace;overflow-wrap:anywhere}
-  .addbar{display:flex;gap:10px;margin:22px 0}
+  .addbar{display:flex;gap:8px;margin:16px 0}
   .addbar input{flex:1;font:inherit;color:var(--fg);background:var(--panel);
-                border:1px solid var(--line);border-radius:8px;padding:9px 14px;outline:none}
+                border:1px solid var(--line);border-radius:8px;padding:8px 12px;outline:none}
   .addbar input:focus{border-color:var(--accent)}
   .console-wrap{background:#0b0d11;border:1px solid var(--line);border-radius:var(--radius);
                 overflow:hidden}
-  .console-head{display:flex;align-items:center;gap:10px;padding:9px 14px;
+  .console-head{display:flex;align-items:center;gap:8px;padding:9px 16px;
                 border-bottom:1px solid var(--line);color:var(--dim);font-size:12px}
   .console-head .live{width:8px;height:8px;border-radius:50%;background:var(--dim)}
   .console-head.running .live{background:var(--ok);animation:pulse 1s infinite}
   @keyframes pulse{50%{opacity:.3}}
-  pre#console{margin:0;padding:14px;height:230px;overflow:auto;color:#b9c2d4;
+  pre#console{margin:0;padding:14px 16px;height:230px;overflow:auto;color:#b9c2d4;
               font:12px/1.55 Consolas,"Cascadia Code",monospace;white-space:pre-wrap;word-break:break-all}
   .modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;
          align-items:center;justify-content:center;z-index:20;padding:24px}
@@ -71,14 +74,32 @@
   .modal-box{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
              max-width:860px;width:100%;max-height:82vh;display:flex;flex-direction:column}
   .modal-head{display:flex;align-items:center;justify-content:space-between;
-              padding:12px 18px;border-bottom:1px solid var(--line)}
+              padding:12px 16px;border-bottom:1px solid var(--line)}
   .modal-head b{font-size:15px}
-  .modal-body{padding:16px 18px;overflow:auto}
+  .modal-body{padding:16px;overflow:auto}
+  /* 弹窗内的排版节奏与卡片一致：段落 12px、小节标题前 16px、末元素不留尾距 */
+  .modal-body p{margin:0 0 12px}
+  .modal-body > :last-child{margin-bottom:0}
   .modal-body pre{margin:0;white-space:pre-wrap;word-break:break-all;
                   font:12.5px/1.6 Consolas,"Cascadia Code",monospace;color:#c6cede}
-  .modal-body ul{padding-left:20px}
+  .modal-body ul{margin:0 0 12px;padding-left:20px}
+  .modal-body li + li{margin-top:4px}
   .modal-body .mono{font-family:Consolas,monospace;font-size:12.5px}
+  .modal-body .hit{color:var(--dim);font:12px/1.5 Consolas,"Cascadia Code",monospace;
+                   margin:4px 0 0 18px;word-break:break-all}
+  .modal-body .hint{color:var(--dim);font-size:12.5px;margin:0 0 12px}
+  .modal-body .sec-head{display:block;margin:16px 0 6px;font-size:13.5px}
   .modal-body input[type=file]{color:var(--fg);margin:8px 0;max-width:100%}
+  .scanbar{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+           padding:16px;margin-bottom:16px}
+  .scanbar-head{display:flex;align-items:center;justify-content:space-between;gap:8px;
+                margin-bottom:12px}
+  .scanbar-head #scan-label{font-size:13px;color:var(--dim);letter-spacing:.02em}
+  button.small{padding:3px 9px;font-size:12px}
+  .scan-opts{display:flex;gap:8px}
+  .scan-opt{flex:1;padding:8px 12px;font-size:13.5px}
+  .scan-opt.on{border-color:var(--accent);color:var(--accent);background:rgba(79,140,255,.12)}
+  .scan-hint{margin:12px 0 0;color:var(--dim);font-size:12.5px;line-height:1.5}
   .empty{color:var(--dim);text-align:center;padding:40px 0;border:1px dashed var(--line);
          border-radius:var(--radius)}
   body.busy .actions button{opacity:.45;cursor:wait;pointer-events:none}
@@ -94,7 +115,18 @@
   <button id="btn-lang" class="ghost" title="Language / 语言">English</button>
 </header>
 <main>
-  <aside class="security-warning" role="note" data-i18n="installer_warning">勿手动运行压缩包内的安装器或脚本。本工具从不执行它们，且 .bat/.cmd 不做内容扫描。</aside>
+  <section class="scanbar" role="group" aria-labelledby="scan-label">
+    <div class="scanbar-head">
+      <span id="scan-label" data-i18n="scan_label">安全性扫描</span>
+      <button id="btn-reset-settings" class="ghost small" data-i18n="btn_reset_settings">恢复默认设置</button>
+    </div>
+    <div class="scan-opts">
+      <button class="scan-opt" data-scope="themes" data-i18n="scan_themes">仅扫描主题文件</button>
+      <button class="scan-opt" data-scope="all" data-i18n="scan_all">全包扫描</button>
+    </div>
+    <p class="scan-hint" id="scan-hint"></p>
+  </section>
+  <aside class="security-warning" role="note" data-i18n="installer_warning">勿手动运行压缩包内的安装器或脚本。本工具从不执行或安装它们：脚本只统计数量并计入报告，不扫描内容。</aside>
   <section class="repos" id="cards"></section>
 
   <div class="addbar">
@@ -172,12 +204,36 @@ const I18N = {
     "job_recent": "最近任务: {kind} · {repo}",
     "result_done": "完成",
     "result_fail": "失败",
-    "installer_warning": "勿手动运行压缩包内的安装器或脚本。本工具从不执行它们，且 .bat/.cmd 不做内容扫描。",
-    "remote_title": "确认主题外联 — {repo}",
-    "remote_warning": "使用此主题时，Typora 可能连接以下远程主机，向其暴露你的 IP 地址和使用时间。安装尚未写入主题目录，请核对后决定是否继续。",
-    "remote_scope": "清单来自压缩包 CSS 的静态扫描，仅列出直接引用的主机；远程样式还可能加载其他主机的资源。",
-    "remote_accept": "同意这些外联并继续安装",
-    "remote_cancel": "取消安装",
+    "installer_warning": "勿手动运行压缩包内的安装器或脚本。本工具从不执行或安装它们：脚本只统计数量并计入报告，不扫描内容。",
+    "scan_label": "安全性扫描",
+    "scan_themes": "仅扫描主题文件",
+    "scan_all": "全包扫描",
+    "scan_hint_themes": "默认。只读会安装的主题 CSS 与资源，其余文件（演示页、脚本、文档）只计数——弹窗最少。",
+    "scan_hint_all": "连未安装的演示页、脚本、文档一起读，命中联网等行为也会提示——检查更全，弹窗更多。",
+    "btn_reset_settings": "恢复默认设置",
+    "reset_confirm": "恢复默认设置？会先备份 repos.json，再重置 settings（扫描范围、压缩包保留数）；仓库注册保留。",
+    "reset_ok": "已恢复默认设置，原文件备份: {backup}",
+    "reset_ok_full": "repos.json 无法解析，已写入整份默认配置（仓库注册需要重新添加）。原文件备份: {backup}",
+    "config_error_meta": "repos.json 读取失败：{err}",
+    "sec_title_unsafe": "检测到不安全行为 — {repo}",
+    "sec_title_remote": "确认主题外联 — {repo}",
+    "sec_title_both": "确认外联与不安全行为 — {repo}",
+    "sec_body_unsafe": "压缩包内的文本文件存在不安全行为（联网等）。安装尚未写入主题目录，请核对后决定是否继续。",
+    "sec_body_remote": "使用此主题时，Typora 可能连接以下远程主机，向其暴露你的 IP 地址和使用时间。安装尚未写入主题目录，请核对后决定是否继续。",
+    "sec_body_both": "本次安装同时存在两类风险：主题 CSS/资源会连接远程主机（暴露 IP 与使用时间），且压缩包内的文本文件存在不安全行为（联网等）。安装尚未写入主题目录，请核对后决定是否继续。",
+    "sec_note": "本工具不会解压或执行任何脚本文件，只安装主题 CSS 与资源；本次检测结果已正常计入报告。",
+    "sec_remote_heading": "CSS/资源远程主机（{n}）",
+    "sec_remote_new": "本次新增",
+    "sec_remote_empty": "压缩包内未解析到主机清单；若报告里列出了外联，请以报告为准。",
+    "sec_remote_files": "涉及文件: {names}",
+    "sec_unsafe_heading": "存在不安全行为的文件（{n}）",
+    "sec_unsafe_truncated": "共 {n} 条命中，弹窗仅列出前 {m} 条；完整清单见安装报告",
+    "sec_accept_unsafe": "安全安装/升级",
+    "sec_accept_remote": "同意这些外联并继续安装/升级",
+    "sec_accept_both": "同意外联并安全安装/升级",
+    "sec_cancel": "取消安装/升级",
+    "sec_cancelled": "已取消安装/升级，主题目录未改动；检测结果已写入报告",
+    "remote_scope": "清单来自压缩包内 CSS 与 SVG 资源的静态扫描，仅列出直接引用的主机；远程样式还可能加载其他主机的资源。",
     "mismatch_title": "文件清单与基准不一致 — {repo}",
     "mismatch_body": "<p>新版压缩包与本地基准清单不一致，已<b>取消安装</b>（未改动主题目录）。"
                    + "请核对以下差异；确认是上游正常变更（主题改名/增删文件）后再接受新清单。</p>",
@@ -240,12 +296,36 @@ const I18N = {
     "job_recent": "Last job: {kind} · {repo}",
     "result_done": "done",
     "result_fail": "failed",
-    "installer_warning": "Do not manually run installers or scripts from downloaded archives. This tool never executes them, and .bat/.cmd contents are not scanned.",
-    "remote_title": "Confirm remote theme resources — {repo}",
-    "remote_warning": "When using this theme, Typora may contact the following hosts and expose your IP address and usage times. The themes directory is unchanged. Review these hosts before continuing.",
-    "remote_scope": "This static scan lists hosts directly referenced in the archive's CSS. Remote styles may load resources from additional hosts.",
-    "remote_accept": "Allow these connections and continue",
-    "remote_cancel": "Cancel installation",
+    "installer_warning": "Do not manually run installers or scripts from downloaded archives. This tool never executes or installs them: scripts are counted and reported only, contents are not scanned.",
+    "scan_label": "Security scan",
+    "scan_themes": "Theme files only",
+    "scan_all": "Full package",
+    "scan_hint_themes": "Default. Reads only the theme CSS/assets this install writes; other files (demo pages, scripts, docs) are counted only — fewest prompts.",
+    "scan_hint_all": "Also reads uninstalled demo pages, scripts and docs; network behavior found there is reported — more thorough, more prompts.",
+    "btn_reset_settings": "Reset defaults",
+    "reset_confirm": "Restore defaults? repos.json is backed up first, then settings (scan scope, kept zips) are reset; repo registrations are kept.",
+    "reset_ok": "Defaults restored; original file saved as: {backup}",
+    "reset_ok_full": "repos.json could not be parsed, so a full default config was written (add your repos again). Original file saved as: {backup}",
+    "config_error_meta": "Cannot read repos.json: {err}",
+    "sec_title_unsafe": "Unsafe behavior detected — {repo}",
+    "sec_title_remote": "Confirm remote theme resources — {repo}",
+    "sec_title_both": "Confirm remote resources and unsafe behavior — {repo}",
+    "sec_body_unsafe": "Text files in the archive show unsafe behavior (network access etc.). Nothing has been written to the themes directory yet; please review and decide.",
+    "sec_body_remote": "When using this theme, Typora may contact the following hosts and expose your IP address and usage times. Nothing has been written to the themes directory yet; please review and decide.",
+    "sec_body_both": "Two risks apply to this install: the theme's CSS/assets contact remote hosts (exposing your IP and usage times), and text files in the archive show unsafe behavior (network access etc.). Nothing has been written to the themes directory yet; please review and decide.",
+    "sec_note": "This tool never extracts or executes script files and only installs theme CSS and assets; these findings are recorded in the report.",
+    "sec_remote_heading": "Remote hosts referenced by CSS/assets ({n})",
+    "sec_remote_new": "new",
+    "sec_remote_empty": "No host list could be parsed from the archive; if the report lists connections, trust the report.",
+    "sec_remote_files": "Referenced by: {names}",
+    "sec_unsafe_heading": "Files with unsafe behavior ({n})",
+    "sec_unsafe_truncated": "{n} hits in total; the dialog lists the first {m}. See the install report for the full list.",
+    "sec_accept_unsafe": "Safe install/upgrade",
+    "sec_accept_remote": "Allow these connections and continue",
+    "sec_accept_both": "Allow connections and install safely",
+    "sec_cancel": "Cancel install/upgrade",
+    "sec_cancelled": "Install/upgrade cancelled; the themes directory is unchanged and the findings are in the report",
+    "remote_scope": "This static scan lists hosts directly referenced by CSS and SVG assets in the archive. Remote styles may load resources from additional hosts.",
     "mismatch_title": "File list differs from baseline — {repo}",
     "mismatch_body": "<p>The new archive differs from the local baseline manifest; the install was "
                    + "<b>cancelled</b> (the themes directory was not touched). Please review the "
@@ -285,6 +365,16 @@ function kindLabel(kind){
   return t("kind_" + kind) === ("kind_" + kind) ? kind : t("kind_" + kind);
 }
 
+/* 安全性扫描范围：themes=仅主题文件（默认）/ all=全包。服务端持久化到 settings */
+let scanScope = "themes";
+function renderScanScope(scope){
+  scanScope = scope === "all" ? "all" : "themes";
+  for (const b of document.querySelectorAll(".scan-opt"))
+    b.classList.toggle("on", b.dataset.scope === scanScope);
+  const hint = $("#scan-hint");
+  if (hint) hint.textContent = t(scanScope === "all" ? "scan_hint_all" : "scan_hint_themes");
+}
+
 // 静态文本应用：data-i18n(文本) / data-i18n-title(提示) / data-i18n-ph(占位符)
 function applyI18n(){
   document.documentElement.lang = lang;
@@ -296,6 +386,7 @@ function applyI18n(){
     el.title = t(el.dataset.i18nTitle);
   for (const el of document.querySelectorAll("[data-i18n-ph]"))
     el.placeholder = t(el.dataset.i18nPh);
+  renderScanScope(scanScope);  // 扫描范围提示随语言切换
 }
 
 async function setLang(newLang){
@@ -333,8 +424,11 @@ function chip(text, cls){ return `<span class="chip ${cls || ""}">${esc(text)}</
 function render(state){
   busy = state.busy;
   document.body.classList.toggle("busy", busy);
+  renderScanScope(state.scan_scope || "themes");
   $("#meta").textContent = t("meta_line",
     {dir: state.themes_dir || t("themes_dir_missing"), n: state.keep_zips});
+  if (state.config_error)
+    $("#meta").textContent = t("config_error_meta", {err: state.config_error});
   const wrap = $("#cards");
   if (!state.repos.length){
     wrap.innerHTML = `<div class="empty">${t("empty")}</div>`;
@@ -439,9 +533,9 @@ async function pollJob(){
     handledSeq = j.seq;
     const r = j.result;
     if (r.ok) setBanner(j.repo, "✓ " + (r.message || t("result_done")), "ok");
-    else if (r.remote_confirmation_required){
+    else if (r.security_confirmation_required){
       setBanner(j.repo, r.message, "warn");
-      showRemoteConfirmation(j.repo, r);
+      showSecurityConfirmation(j.repo, r);
     }
     else if (r.manifest_mismatch) showMismatch(j.repo, r);
     else setBanner(j.repo, (r.message || t("result_fail")), r.exit_code === 0 ? "ok" : "err");
@@ -455,23 +549,73 @@ function showModal(title, bodyHtml){
   $("#modal").classList.add("show");
 }
 
-function showRemoteConfirmation(repoId, r){
-  showModal(t("remote_title", {repo: repoId}), `
-    <p class="security-warning">${esc(t("remote_warning"))}</p>
-    <ul class="remote-hosts">${r.remote_hosts.map(host => `<li>${esc(host)}</li>`).join("")}</ul>
-    <p>${esc(t("remote_scope"))}</p>
-    <p>${esc(t("installer_warning"))}</p>
+/* 统一安全确认弹窗：一个弹窗、两个按钮，文案随 confirmation_kind 变化
+   kind = remote（CSS/资源外联） / unsafe（其他文件不安全行为） / both（两者）。
+   判定以后端 confirmation_kind 为准：remote_hosts 可能包含「此前已同意」的主机，
+   仅凭它非空会把 unsafe 误判成 remote（弹错窗、还会顺带授予没展示过的同意）。 */
+const SEC_KINDS = ["remote", "unsafe", "both"];
+
+function showSecurityConfirmation(repoId, r){
+  const hosts = r.remote_hosts || [];
+  const pending = r.remote_pending || hosts;
+  const details = r.unsafe_details || [];
+  const kind = SEC_KINDS.includes(r.confirmation_kind) ? r.confirmation_kind
+             : (details.length ? (pending.length ? "both" : "unsafe") : "remote");
+  const blocks = [];
+  // 只在「已有历史同意、这次又新增」时标注，全表都是本次待确认就不必逐个打标
+  const markNew = pending.length < hosts.length;
+  if (kind !== "unsafe"){
+    if (hosts.length){
+      const items = hosts.map(h => `<li>${esc(h)}` + (markNew && pending.includes(h)
+        ? ` <span class="chip acc">${esc(t("sec_remote_new"))}</span>` : "") + "</li>").join("");
+      blocks.push(`<p class="sec-head"><b>${esc(t("sec_remote_heading", {n: hosts.length}))}</b></p>
+        <ul class="remote-hosts">${items}</ul>`);
+      if ((r.remote_files || []).length)
+        blocks.push(`<p class="hint">${esc(t("sec_remote_files",
+          {names: r.remote_files.join(", ")}))}</p>`);
+      blocks.push(`<p>${esc(t("remote_scope"))}</p>`);
+    } else {
+      // 防御：后端说有外联风险却没给主机清单时，不要让弹窗只剩标题和按钮
+      blocks.push(`<p class="sec-head"><b>${esc(t("sec_remote_heading", {n: 0}))}</b></p>
+        <p class="hint">${esc(t("sec_remote_empty"))}</p>`);
+    }
+  }
+  if (kind !== "remote" && details.length){
+    const fileCount = r.unsafe_file_count || new Set(details.map(f => f.file)).size;
+    blocks.push(`<p class="sec-head"><b>${esc(t("sec_unsafe_heading", {n: fileCount}))}</b></p>
+      <ul>${details.map(f => `<li><span class="mono">${esc(f.file)}</span> — ${esc(f.desc)}`
+        + (f.text ? `<div class="hit">${esc(f.text)}</div>` : "") + `</li>`).join("")}</ul>`);
+    const total = r.unsafe_hit_count || details.length;
+    if (total > details.length)
+      blocks.push(`<p class="hint">${esc(t("sec_unsafe_truncated",
+        {n: total, m: details.length}))}</p>`);
+  }
+  showModal(t("sec_title_" + kind, {repo: repoId}), `
+    <p class="security-warning">${esc(t("sec_body_" + kind))}</p>
+    ${blocks.join("")}
+    <p>${esc(t("sec_note"))}</p>
     <div class="actions">
-      <button id="cancel-remote">${esc(t("remote_cancel"))}</button>
-      <button class="primary" id="accept-remote">${esc(t("remote_accept"))}</button>
+      <button id="sec-cancel">${esc(t("sec_cancel"))}</button>
+      <button class="primary" id="sec-accept">${esc(t("sec_accept_" + kind))}</button>
     </div>`);
-  $("#cancel-remote").onclick = () => $("#modal").classList.remove("show");
-  $("#accept-remote").onclick = async () => {
-    if (busy) return;
-    $("#accept-remote").disabled = true;
+  // 取消 = 什么都不写（安装已在任何写入之前暂停），检测结果早已随报告落盘
+  $("#sec-cancel").onclick = () => {
     $("#modal").classList.remove("show");
-    await startJob(`/api/repos/${encodeURIComponent(repoId)}/install`,
-                   {...r.install_options, approved_remote_hosts: r.remote_hosts});
+    setBanner(repoId, t("sec_cancelled"), "warn");
+  };
+  $("#sec-accept").onclick = async () => {
+    if (busy) return;
+    $("#sec-accept").disabled = true;
+    $("#modal").classList.remove("show");
+    // 只授予「此前已同意 + 本次待确认」的主机（不会因为列表里展示了旧主机就重复授予），
+    // 有行为命中时才置 allow_unsafe
+    const approved = Array.from(new Set(
+      [...(r.install_options?.approved_remote_hosts || []), ...pending]));
+    // 沿用 install_options 里的 scan_scope（用户看到的风险清单对应那次范围）：
+    // 若期间改了顶部的扫描范围，重试仍按原范围安装，避免"新扫出来的风险被旧的同意覆盖"
+    const body = {...r.install_options, approved_remote_hosts: approved};
+    if (details.length) body.allow_unsafe = true;
+    await startJob(`/api/repos/${encodeURIComponent(repoId)}/install`, body);
   };
 }
 
@@ -544,7 +688,8 @@ document.addEventListener("click", async ev => {
     const mode = btn.dataset.mode;
     if (mode === "clean" && !confirm(t("confirm_clean")))
       return;
-    return startJob(`/api/repos/${encodeURIComponent(id)}/install`, {mode});
+    return startJob(`/api/repos/${encodeURIComponent(id)}/install`,
+                    {mode, scan_scope: scanScope});
   }
   if (act === "uninstall"){
     if (!confirm(t("confirm_uninstall")))
@@ -588,6 +733,26 @@ $("#btn-refresh").onclick = refresh;
 $("#btn-check-all").onclick = () => startJob("/api/repos/all/check");
 $("#btn-rescan").onclick = () => startJob("/api/repos/all/rescan");
 $("#btn-lang").onclick = () => setLang(lang === "zh-CN" ? "en-US" : "zh-CN");
+
+// 扫描范围：服务端持久化到 repos.json 的 settings.scan_scope，刷新后仍生效
+for (const b of document.querySelectorAll(".scan-opt"))
+  b.onclick = async () => {
+    if (busy || b.dataset.scope === scanScope) return;
+    try {
+      const d = await api("/api/settings", {method: "POST", body: {scan_scope: b.dataset.scope}});
+      renderScanScope(d.scan_scope);
+    } catch (e){ alert(e.message); }
+  };
+
+// 恢复默认设置：只重置 settings，仓库注册保留；配置损坏时后端会写整份默认（mode=full）
+$("#btn-reset-settings").onclick = async () => {
+  if (busy || !confirm(t("reset_confirm"))) return;
+  try {
+    const d = await api("/api/config/reset", {method: "POST", body: {mode: "settings"}});
+    alert(t(d.mode === "full" ? "reset_ok_full" : "reset_ok", {backup: d.backup || "-"}));
+    await refresh();
+  } catch (e){ alert(e.message); }
+};
 $("#modal-close").onclick = () => $("#modal").classList.remove("show");
 $("#modal").addEventListener("click", e => { if (e.target.id === "modal") $("#modal").classList.remove("show"); });
 
