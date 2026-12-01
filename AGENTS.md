@@ -10,8 +10,7 @@
 - 本地网页控制台：标准库 `http.server` + 原生 JS。**刻意零依赖，勿引入 pip 包**。
 - **双语 zh-CN / en-US**（规范见约束 6）；公开仓库默认 **en-US**，中文系统经检测
   自动获得中文界面。
-- git 用于版本管理与发布：远程 `origin` = github.com/ryanlew17/Typora-Themes-Manager；
-  历史在 v0.1.0 发布时重新初始化，此后正常提交/推送。
+- git 用于版本管理与发布：远程 `origin` = github.com/ryanlew17/Typora-Themes-Manager。
 - **运行数据不入库**：`repos/` 与 `repos.json` 均被 .gitignore 排除（各机注册表不同；
   删除后由控制台启动重新生成默认空注册表，只读命令零写入）。运行数据出问题直接
   删除即可；库内文件可 `git checkout -- <file>` 回滚。
@@ -21,7 +20,10 @@
 - `theme_manager.py` — 唯一后端源码：引擎 + CLI + 网页服务器 + 双语消息字典
   `MESSAGES`（键→带 `{占位符}` 模板，`t(key, **kw)` 取词，新增语言补一列）
 - `ui.html` — 控制台前端（原生 JS，服务端只 serve 这一个文件）；内建 `I18N` + `t()`，
-  静态文本用 `data-i18n` / `data-i18n-title` / `data-i18n-ph` 标注，页头按钮切换语言
+  静态文本用 `data-i18n` / `data-i18n-title` / `data-i18n-ph` 标注，页头按钮切换语言。
+  **间距只用 8 / 12 / 16**（紧凑控件间距 / 段落间距 / 面板内边距与面板间距，见 `<style>`
+  顶部注释）：面板（scanbar / security-warning / card / console）内边距统一 16，面板之间
+  16；卡片内 head→chips→banner→actions 恒为 12（相邻块级外边距折叠，不要叠加）。
 - `test_theme_manager.py` — unittest 单测，网络/主题目录/注册表全部 mock 到临时目录，
   可安全直跑：`python -m unittest test_theme_manager`
 - `README.md` / `README.zh-CN.md` — 最终用户文档（英/中，内容对应，改动两边同步）
@@ -34,7 +36,8 @@
 - `start-manager.bat` / `start-manager.command` — 双击启动脚本：探测 Python 3.8+
   （先 py 启动器后 python，商店占位与低版本视为未安装），无环境时英文报错并打开
   python.org；**注释与输出全英文纯 ASCII**（编码坑见「已知坑」）
-- `repos.json` — 仓库注册表（运行数据，不入库）：`settings.keep_zips` / `settings.lang`
+- `repos.json` — 仓库注册表（运行数据，不入库）：`settings.keep_zips` / `settings.lang` /
+  `settings.scan_scope`（安全检查范围，`themes`(默认) | `all`）
   + `repos`（以 id 为键的有序字典，旧列表格式自动迁移）。每仓库配置 css_dir /
   theme_re / assets_dirs / bridge / min_themes / source（`release-archive` |
   `release-files` | `git-tree`）/ branch / manual_matched（特化流程标记，见约束 14）。
@@ -63,39 +66,94 @@ python theme_manager.py check [ID ...]         # 检查最新版本（多仓库�
 python theme_manager.py install ID             # 安装/更新（会真实写入本机 Typora 主题目录！）
 python theme_manager.py install ID --mode clean       # 清空重装（仅本仓库文件，先备份）
 python theme_manager.py install ID --update-manifest  # 清单被拦截后，人工核对差异再重建
-python theme_manager.py install ID --allow-remote-host HOST  # 同意指定 CSS 远程主机（可重复）
+python theme_manager.py install ID --allow-remote-host HOST  # 同意指定 CSS/资源远程主机（可重复）
+python theme_manager.py install ID --allow-unsafe     # 安全安装/升级：其他文件有联网等行为仍继续
+python theme_manager.py install ID --scan-scope all   # 本次整包扫描（默认只扫安装集，见约束 1）
 python theme_manager.py uninstall ID           # 卸载（先备份到 themes-backup-<id>-*-uninstall/）
 python theme_manager.py add <URL>              # 添加新仓库（先检索本地遗留数据与主题目录，已装则直接恢复）
 python theme_manager.py rescan [ID ...]        # 重新索引：刷新版本缓存+识别既有安装（只登记不写主题目录）
 python theme_manager.py match ID FILE [FILE ...] # 手动匹配：本地文件按哈希与仓库内容对齐并登记
 python theme_manager.py remove ID [--purge]    # 移除注册（--purge 同时删 repos/<id>/）
+python theme_manager.py reset-config [--full]  # 恢复默认：先备份 repos.json，再重置 settings（--full 连仓库注册一起清）
 python tools/package_release.py --version vX.Y.Z [--platform all|windows|macos|linux]
 python tools/smoke_test_release.py --version vX.Y.Z   # 发版前必跑
 ```
 
 退出码：0 成功 / 1 下载或查询失败 / 2 安全检查不通过 / 3 安装失败 / 4 清单不一致 /
-5 暂停等待 CSS 远程主机确认（未做任何改动）。
+5 暂停等待确认（CSS 远程主机 / 其他文件不安全行为；未做任何改动）。
 
 `list`/`check` 只读安全；完整 `install` 会改写本机主题目录，非必要别跑（单测已全 mock）。
 
 ## 关键设计约束（改动前必读）
 
-1. **不执行、不内容分析压缩包内的 .bat/.cmd**（用户明确决定；统计数量但跳过内容）。
-   其余脚本（.sh/.ps1/.vbs/.py 等）按 `SCRIPT_RULES` 逐行审查，BLOCK/WARN/INFO 三级，
-   任一 BLOCK 即中止且不解压；删除类指令按 SAFE_SCOPE_HINTS 判范围（主题目录内=INFO，
-   目录外=BLOCK）。
+1. **安全扫描口径：只读会落盘的文件**：
+   - 扫描范围 = 安装集（`scan_scope_for` → `install_set_from_zip`）：只有这些条目会读内容、
+     进入确认门。未安装条目只按名字计数（`stats.skipped`），**不读内容、不参与弹窗**——不替
+     永不写入的资源向用户要同意。手动匹配的 staging 包本身就是待写文件组，`scope=None` 全扫。
+     CRC 与 zip-slip 仍检查整包（结构问题，与装不装无关）。
+   - 范围由 `settings.scan_scope` 决定（`themes` 默认 / `all` 整包），`run_install(scan_scope=)`
+     可单次覆盖：CLI `--scan-scope`、UI 顶部两个按钮（`POST /api/settings` 持久化）。
+     这两档就是全部选择——**不要再引入第三档**（远程字体与普通外联走同一个确认门）。
+     非法值一律退回 `themes`，不阻断安装。
+   - 报告里的「本次将安装 N 个」由安装集大小决定（调用方传入 `install_count`），
+     **不能拿 `stats.scanned` 顶替**：后者是「读了内容的文件数」，全包扫描时包含根本
+     不安装的文档/演示页，写在一起会把安装范围说错。
+   - `WHITELIST_EXTS` = 脚本（`.sh`/`.command`/`.ps1`/`.bat`/`.cmd`/`.vbs`/`.py`/`.js` 等常见
+     后缀）+ 可执行文件 + 文档/元数据（另 `WHITELIST_NAMES` 覆盖 `LICENSE` 等无扩展名文件）。
+     **只按名字统计、在报告里列出提醒，不读内容、不扫描**——本工具从不解压、不安装、不执行
+     它们，脚本内容再危险也影响不到本机。
+   - 安装集里的 `.css` 与 `.svg`（文本型资源）走「外联」检测：`css_remote_hosts` /
+     `markup_remote_hosts` 提取会被 Typora 请求的主机，写入 `stats.remote_hosts`，涉及文件记
+     `stats.remote_files`。**远程字体（`@font-face` 指向远端）同属这类外联**，只要字体 CSS
+     在安装集内就必须过确认门。
+   - 安装集里的 `ASSET_EXTS` = 字体/图片/音视频资源，只计数（`.svg` 例外，见上，它计入资源
+     同时查外链）。
+     **真正可写入主题目录的只有 `ASSET_INSTALL_EXTS` = `ASSET_EXTS` ∪ {`.css`, `.svg`}**：
+     `install_set_from_zip` 里 assets_dirs 的 fnmatch 会跨目录覆盖到脚本/文档，必须按类型
+     再过滤（白名单类型躺在资源目录里也绝不落盘）；`write_install_set` 有同口径的第二道
+     防线（越界直接报 `err_asset_type`）。
+   - 安装集里的其余文本（当前安装集只收 CSS/资源，实际不会出现）按 `UNSAFE_RULES`
+     （联网 / curl-wget / 下载指令 / 裸 IP）判定，命中为 **CONFIRM** 级。
+     `UNSAFE_BENIGN_URI_RE` 先剔除 `xmlns` 命名空间类 URI（否则每个 SVG 都会误报），
+     同一行只记一条；二进制与超过 `UNSAFE_SCAN_MAX_BYTES` 的文件只计数不读内容
+     （带 BOM 的 UTF-16/32 文本不算二进制：`_looks_binary` 先认 BOM 再判 NUL，
+     `read_bytes_text` 按 BOM 解码——否则整包扫描时这类演示页/脚本会绕过行为检查）。
+   - **两类风险共用同一个确认门**（约束 11）：外联 → `--allow-remote-host`，
+     行为 → `--allow-unsafe`，同时存在也只暂停一次、只弹一个窗。
+   - 报告与弹窗里的文件一律是**逻辑路径**（剥离单一顶层目录，与基准清单/安装记录同
+     口径）。`security_scan(top_name=...)` 由调用方显式传入：release 包传
+     `pkg["top_name"]`，loose/git-tree 与 matched 的 staging 包（已按逻辑路径组装）
+     传 `None`。函数内部不做自动判定——对子集包（例如 staging 里恰好只有 `docs/*`）
+     自动判定会把真实子目录当成顶层目录剥掉。`scope` 同理显式传入：常规安装传
+     `scan_scope_for(cfg, pkg["files"])`（结构未推断时用临时配置推断，失败退回整包扫描），
+     matched 的 staging 包传 `None`（包内就是待写文件）。
+   - 只有 CRC 损坏与 zip-slip 路径穿越是 BLOCK（退出码 2），**不能靠任何确认跳过**。
 2. **清单比对是防投毒核心**：安装包逻辑清单（剥离顶层目录后）与 `manifest.json`
    不一致 → 取消安装、报告差异、退出码 4，**绝不自动接受**；只有显式
    `--update-manifest`（UI 清单差异弹窗的「接受新清单」）才重建。基准口径恒等于
    最终安装包 zip 的逻辑清单：压缩包=全部条目、散文件=全部附件名、源码树=安装集。
-3. **选择性安装**：只写主题 CSS（→ 主题目录根）+ assets_dirs 资源 + 可选桥接；
-   README/bat/演示页等一律不写入（多仓库共存互不污染）。
+3. **选择性安装**：只写主题 CSS（→ 主题目录根）+ assets_dirs 资源（限 `ASSET_INSTALL_EXTS`）
+   + 可选桥接（仅 `cfg["bridge"]` 显式配置的那种）；README/脚本/演示页等一律不写入
+   （多仓库共存互不污染）。
+   **其余 `*.user.css` 不写入**：它们覆盖 Typora 内置主题，写进去却不在清理范围里
+   （`_safe_rels` 同口径排除）就会留下残留，让「卸载后恢复默认外观」不成立。同一条目
+   同时命中 `css_dir` 与 `assets_dirs` 时只按主题 CSS 写一次，否则主题目录里会出现
+   `x.css` 与 `sub/x.css` 两份副本、卸载只清得掉登记的那份。
+   `assets_dirs` 支持 fnmatch 通配（`*fonts*` 同时覆盖 `custom-fonts/` 与 `visonic-fonts/`，
+   `*` 跨目录），但**通配条目不参与目录扫描**（`_literal_assets`）：接管/清理只按字面目录名
+   与 installed.json 记录取范围，否则宽模式会把别的仓库/用户的字体目录算成本仓库占用。
 4. **installed.json 驱动卸载/清空重装**：常规仓库移除范围 = 记录文件 ∪ 根目录
    theme_re 匹配 ∪ assets_dirs ∪ 本仓库桥接（归属按 import 文件名判定）；matched
    仓库严格按记录（约束 14）。全部约束在主题目录内，先备份后移除，**绝不动**
    其他仓库/用户主题。
+   **`*.user.css` 不是主题**（`is_bridge_name`）：`github.user.css` 这类文件是 Typora
+   内置主题的覆盖层，不进主题菜单，属仓库私有安装约定——不计数、不安装、不接管、
+   不写记录、不清理，除非 `cfg["bridge"]["file"]` 显式指向它（那种桥接由本工具生成与管理）。
+   **主题数基线（`min_themes`）只认安装集**：接管时取基准清单里的主题数，清单缺失就留空
+   等首次安装按安装集回填；安装后校验「本次安装集里就位的主题数」，目录里的其他 `*.css`
+   一概不算。旧基线若大于安装集（历史版本把桥接算进去了），安装时收敛并记日志。
 5. **报告在所有失败路径也要写出**（含 UI 任务），固定名 `repos/<id>/install-report.md`
-   （save 时清理历史变体，含旧版中文名）。
+   （save 时清理历史命名变体）。
 6. **消息层 i18n**：所有用户可见文本（CLI/日志/报告/HTTP 应答/result.message/前端）
    一律走字典——后端 `MESSAGES`+`t()`、前端 `I18N`+`t()`，**新增文案必须同时补
    zh/en 两列，禁止硬编码**（连标点分隔符也走字典，如 `state_join`）。语言优先级：
@@ -108,22 +166,50 @@ python tools/smoke_test_release.py --version vX.Y.Z   # 发版前必跑
    （防跨站驱动本地接口），改动鉴权需保持等强度。拒绝请求前必须排空请求体
    （`_drain_body`，见「已知坑」）。
 8. **任务结果单次处理**：JobManager 单调递增 `seq`，前端 pollJob 按 seq 门控——
-   日志只在有新增时写、结果每任务只处理一次；破坏该语义会复现「完成后每秒重放
-   结果、弹窗关不掉」。结果横幅存 `banners` 映射，`render()` 重建卡片后据此恢复。
+   日志只在有新增时写、结果每任务只处理一次；破坏该语义会导致结果被反复提示。
+   结果横幅存 `banners` 映射，`render()` 重建卡片后据此恢复。
 9. **识别既有安装只登记不写入**（`present_footprint` → `try_adopt`；入口：`add`
    本地检索、`rescan`）：仅扫描主题目录并（重）写 installed.json（+缺失时的基准），
    不改动主题目录、不做安检。结构推断优先本地线索（manifest → zips 最新归档 →
    旧 installed.json），皆无才联网 `infer_structure_online`（与安装同序）。版本号
    只按路径齐整度推断，不吻合则 null。matched 仓库跳过重识别（约束 14）。
 10. **repos.json 并发写保护**：所有「load → 修改 → save」整体持 `CONFIG_LOCK`
-    （单仓库回写用 `update_repo_cfg`），否则并行任务与 UI 增删互相丢更新。落盘走
+    （单仓库回写用 `update_repo_cfg`，全局设置用 `update_settings`，恢复默认
+    `reset_config` 全程持锁），否则并行任务与 UI 增删互相丢更新。落盘走
     `_write_config_atomic`；`ensure_default_config` 刻意不取锁（冷启动无并发写者）。
-11. **CSS 远程主机确认门**：`css_remote_hosts` 词法扫描（字符串/注释感知，原文与
-    反转义各一遍防 `\75rl` 混淆；字符串内同形文本不算引用），主机经 `normalize_host`
-    归一化（小写/去尾点/IDNA）。存在未同意主机时**任何写入之前暂停**，退出码 **5**
-    （区别于安检不通过的 2）；UI 弹窗 / CLI `--allow-remote-host` 逐主机同意，同意
-    仅覆盖本次列出的主机。重试参数经 `result["install_options"]` 带回前端。
-    **常规与 matched 特化流程同门同语义**。
+    **读要容错、坏能恢复**：`load_config` 对非对象根报错，对 `settings` 非对象 /
+    `scan_scope` 非法值做规范化（不因手改错一个字段就罢工）；`reset_config(mode)` 先把
+    现有文件（损坏也照样）备份成 `repos.json.bak-<时间戳>`，`mode=settings` 在配置可解析
+    时只重置 `settings` 并保留仓库注册（`settings.lang` 也保留——界面偏好不属于重置范围，
+    丢了会让用户觉得语言设置莫名复原），否则退化为整份默认——返回值里的 `mode` 是**实际
+    生效**的那种，UI/CLI 文案据此区分「注册保留」与「需重新添加」。
+11. **统一安全确认门（`security_pause`，一次暂停=一个弹窗）**：只处理**参与检查的文件**
+    的两类风险（默认安装集；`scan_scope=all` 时含未安装文件，见约束 1）——
+    - **外联**：`css_remote_hosts` 词法扫描 CSS（字符串/注释感知，原文与反转义各一遍防
+      `\75rl` 混淆；字符串内同形文本不算引用），`markup_remote_hosts` 扫 `.svg` 里的
+      绝对 / 协议相对 URL（先剔除 xmlns），主机经 `normalize_host` 归一化（小写/去尾点/IDNA）。
+      远程字体 CSS 也在其中：它在安装集里就会列主机、走同一个门。
+    - **行为**：其他文本命中 `UNSAFE_RULES` 的 CONFIRM 项（默认范围下安装集不含这类
+      文件，实践中不出现；整包扫描会读到演示页/脚本，命中即 kind=unsafe）。
+    `pending_risks()` 只把「未同意的主机 / 未确认的行为项」算作待确认风险；任一非空即
+    **任何写入之前暂停**，退出码 **5**（区别于安检不通过的 2）。`security_pause` 写
+    `confirmation_kind`（`remote` / `unsafe` / `both`）+ `remote_hosts`（全部主机，供核对）
+    + `remote_pending`（其中未同意的，**前端据此判定类型与授予范围**）+ `remote_files`
+    + `unsafe_files`/`unsafe_file_count`/`unsafe_hit_count`/`unsafe_details`（明细封顶
+    `UNSAFE_MODAL_MAX`=30 条，超出由前端提示看报告）。前端按 kind 切换标题、说明与两个
+    按钮的文案（「同意这些外联并继续安装/升级」「安全安装/升级」「同意外联并安全安装/
+    升级」+ 统一的「取消安装/升级」）。
+    **前端不得用 `remote_hosts` 非空来判断类别**：它包含此前已同意的主机，会把
+    「仅剩行为风险」误判成外联确认，并顺带授予用户没看到的同意。
+    同意参数经 `result["install_options"]` 带回前端：主机走 `--allow-remote-host`（同意
+    仅覆盖 `remote_pending`，上游新增主机必须重新确认），行为走 `--allow-unsafe`
+    （一次性：包内命中快照，与主机逐次确认的口径不同，属有意不对称）。
+    **字段不做兼容别名**：确认门只有 `security_confirmation_required` +
+    `confirmation_kind` 一套字段，重命名时前端/测试/文档一并改。后端、前端与测试
+    同仓维护、可同步修改，在引入外部调用方之前不保留过渡层；一旦出现仓库外的
+    消费方（脚本、插件等），再按需补兼容策略。
+    **两类风险必须一次呈现**：拆成两道门会产生连续弹窗，破坏「一次暂停=一个弹窗」；
+    常规与 matched 特化流程同门同语义。
 12. **安装包来源链**（`acquire_package`；rescan 推断 `infer_structure_online` 同序）：
     ① release 压缩包（zip 优先其次 tar 系，`ARCHIVE_EXTS`；7z/rar 及**裸 .gz/.bz2/.xz
     单文件压缩件**在 `UNSUPPORTED_ARCHIVE_EXTS`，提示后跳过、绝不当散文件安装；
@@ -160,9 +246,9 @@ python tools/smoke_test_release.py --version vX.Y.Z   # 发版前必跑
     - merge：上游有变且本地未自定义→更新；已自定义→保留不动；本地缺失→恢复；
       上游移除→报告并保留本地。
     - clean：记录范围全部先备份移除，再一律按上游内容重写（**含上游未变化的文件，
-      只清不装是曾出过的错误**）；上游已无对应内容时移除后即结束；桥接同常规安装
-      重新生成。
-    - 待写文件组 staging 包走完整安检与远程主机确认门（退出码语义同常规）。
+      不能只清不装**）；上游已无对应内容时移除后即结束；桥接同常规安装重新生成。
+    - 待写文件组 staging 包走完整安检与统一确认门（一次暂停覆盖外联 + 行为，
+      退出码语义同常规）。
     - 成功后刷新 tracked：写入项记新哈希；**本地已自定义的保留项完整维持原记录
       （hash/ts/size 都不动）**——只刷元数据会让 check 免下载快路径误判一致；上游
       移除项剔除；files = 旧记录减 clean 移除项再并本次写入（**先减后并**）。
@@ -225,14 +311,3 @@ python tools/smoke_test_release.py --version vX.Y.Z   # 发版前必跑
   验证双击路径用 `open start-manager.command`。
 - UI 实测隔离真实主题目录：让服务进程 `APPDATA` 指向临时目录（进程内包装最可靠，
   环境变量可能被后台运行器剥离）；测试产生的运行数据直接删除即可（不入库）。
-
-## 已注册仓库（历史参考）
-
-`repos.json` 不入库，以下为原 Windows 开发机的历史记录（以各机实际注册表为准）：
-
-- `typora-theme-phycat`（sumruler/typora-theme-phycat）— 自动推断示例：根目录
-  `phycat-*.css` + `phycat/` 字体目录，无桥接。
-- `esther-obsidian-typora-themes`（lisitan/esther-obsidian-typora-themes）— 自动推断。
-- `visonic-themes`（YXX168/Visonic-Themes）— 自动推断（CSS 在嵌套 `themes/`）；
-  曾有手工桥接配置（github.user.css → visonic-streamer-nebula），移除重加会丢失，
-  如需恢复在 repos.json 手工补回。
