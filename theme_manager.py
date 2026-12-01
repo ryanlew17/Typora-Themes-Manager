@@ -25,11 +25,12 @@ Typora 主题仓库（在 repos.json 中注册即可，添加新仓库时自动�
 
 本地网页控制台（零框架零依赖，仅标准库）:
   python theme_manager.py            # 启动本地网页控制台(127.0.0.1，自动打开浏览器)
+  python theme_manager.py ui [--port N] [--no-open]
 命令行(无界面模式):
   python theme_manager.py list                                   # 列出仓库与状态
   python theme_manager.py check [ID ...]                         # 检查最新版本(多仓库并行)
-  python theme_manager.py install ID [--mode merge|clean] \
-        [--update-manifest] [--keep-zips N]                      # 安装/更新
+  python theme_manager.py install ID [--mode merge|clean] [--update-manifest] \
+        [--allow-remote-host HOST] [--allow-unsafe] [--scan-scope themes|all] [--keep-zips N]
   python theme_manager.py uninstall ID                           # 卸载(先备份)
   python theme_manager.py add <仓库URL或owner/repo> [--name X]   # 添加新仓库(先检索本地遗留
         # 数据与主题目录，主题已装则直接恢复为已安装状态)
@@ -38,10 +39,12 @@ Typora 主题仓库（在 repos.json 中注册即可，添加新仓库时自动�
   python theme_manager.py match ID FILE [FILE ...]               # 手动匹配：本地文件按哈希与
         # 全部 release 及源码树对齐并登记(自动推断全部失败或本地文件已自定义时使用)
   python theme_manager.py remove ID [--purge]                    # 移除仓库(可选清空数据)
+  python theme_manager.py reset-config [--full]                  # 恢复默认设置(先备份 repos.json；
+        # --full 连仓库注册一起清空)
   python theme_manager.py themes-dir                             # 显示主题目录
 
-退出码: 0=成功  1=下载/查询失败  2=安全检查不通过  3=安装失败  4=文件清单不一致
-        5=暂停等待确认(CSS 远程主机 / 其他文件不安全行为；未做任何改动)
+退出码: 0=成功  1=下载/查询失败  2=安全检查不通过(压缩包损坏/路径穿越)  3=安装失败
+        4=文件清单不一致  5=暂停等待确认(远程主机/不安全行为；未做任何改动)
 """
 
 import argparse
@@ -94,8 +97,8 @@ EXIT_DOWNLOAD = 1
 EXIT_SECURITY = 2
 EXIT_INSTALL = 3
 EXIT_MANIFEST = 4
-# CSS 远程主机待确认：安装已在任何写入之前暂停。与 2（安全检查不通过）分开，
-# 让脚本化调用能区分「内容有恶意」与「等待用户确认外联」
+# 统一安全确认门待确认（远程主机 / 不安全行为）：安装已在任何写入之前暂停。
+# 与 2（压缩包损坏/路径穿越）分开，让脚本化调用能区分「无法安装」与「等待用户决定」
 EXIT_CONFIRM = 5
 
 # BLOCK = 结构性/完整性问题（压缩包损坏、路径穿越），不能靠用户确认跳过；
