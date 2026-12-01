@@ -17,7 +17,7 @@
 - `test_theme_manager.py` — unittest 单测，网络/主题目录/注册表全部 mock 到临时目录，可安全直跑：`python -m unittest test_theme_manager`
 - `README.md` / `README.zh-CN.md` — 最终用户文档（英/中，内容对应，改动两边同步）
 - `LICENSE` — MIT（发布打包必须随附）
-- `tools/package_release.py` — Release 打包：白名单最小集生成三平台 zip 到 `dist/`；`.command` 内置 0755；AGENTS.md/repos/repos.json 等开发与运行数据不进包
+- `tools/package_release.py` — Release 打包：白名单最小集生成两个 zip 到 `dist/`——`windows` 与 `unix`（macOS / Linux 通用，内容相同，不重复出包）；`.command` 内置 0755；AGENTS.md/repos/repos.json 等开发与运行数据不进包
 - `tools/smoke_test_release.py` — 冒烟测试：沙盒解压模拟首次运行，断言结构/zip 元数据/CLI 冷启动/启动脚本语法与编码；**发版前必跑**
 - `dist/` — 打包产物（gitignore 排除）
 - `start-manager.bat` / `start-manager.command` — 双击启动脚本：探测 Python 3.8+（先 py 启动器后 python；商店占位与低版本视为未安装），无环境时英文报错并打开 python.org；**注释与输出全英文纯 ASCII**（见「已知坑」）
@@ -49,7 +49,7 @@ python theme_manager.py rescan [ID ...]        # 重新索引：刷新版本缓�
 python theme_manager.py match ID FILE [FILE ...] # 手动匹配：本地文件按哈希与仓库内容对齐并登记
 python theme_manager.py remove ID [--purge]    # 移除注册（--purge 同时删 repos/<id>/）
 python theme_manager.py reset-config [--full]  # 恢复默认：先备份 repos.json，再重置 settings（--full 连仓库注册一起清）
-python tools/package_release.py --version vX.Y.Z [--platform all|windows|macos|linux]
+python tools/package_release.py --version vX.Y.Z [--platform all|windows|unix]
 python tools/smoke_test_release.py --version vX.Y.Z   # 发版前必跑
 ```
 

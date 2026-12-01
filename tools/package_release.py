@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""打包 Release 压缩包（Windows / macOS / Linux 三平台，纯代码最小集）。
+"""打包 Release 压缩包（Windows 与 unix 两个平台包，纯代码最小集）。
 
 用法（在项目根目录）:
-  python tools/package_release.py [--version v0.1.0] [--platform windows|macos|linux|all]
+  python tools/package_release.py [--version v0.1.0] [--platform windows|unix|all]
 
 产物写入 dist/：Typora-Themes-Manager-<版本>-<平台>.zip，解压后为单一顶层目录
 Typora-Themes-Manager-<版本>/。压缩包刻意最小化——只含运行所需文件：
   通用: theme_manager.py / ui.html / README.md / README.zh-CN.md / LICENSE
   windows 另含: start-manager.bat（纯 ASCII + CRLF）
-  macos、linux 另含: start-manager.command（zip 内已置 0755 可执行位，
-  create_system=Unix 保证 macOS/Linux 解压工具恢复权限；Windows 资源管理器
-  解压会丢失该位，属预期——Windows 用户使用 .bat）
+  unix（macOS / Linux 通用，两者内容完全相同，不重复出包）另含: start-manager.command
+  （zip 内已置 0755 可执行位，create_system=Unix 保证 macOS/Linux 解压工具恢复权限；
+  Windows 资源管理器解压会丢失该位，属预期——Windows 用户使用 .bat）
 
 AGENTS.md、repos.json、repos/ 等开发文档与运行数据一律不进包。
 """
@@ -25,13 +25,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "dist"
 
-# 三平台共用的最小文件集（顺序即写入 zip 的顺序）；LICENSE 必须随发行版分发（MIT 条款）
+# 两个平台包共用的最小文件集（顺序即写入 zip 的顺序）；LICENSE 必须随发行版分发（MIT 条款）
 COMMON_FILES = ["theme_manager.py", "ui.html", "README.md", "README.zh-CN.md", "LICENSE"]
-# 各平台附加的启动脚本
+# 各平台包附加的启动脚本
 PLATFORM_FILES = {
     "windows": ["start-manager.bat"],
-    "macos": ["start-manager.command"],
-    "linux": ["start-manager.command"],
+    "unix": ["start-manager.command"],  # macOS / Linux 通用
 }
 # zip 内需要携带可执行位的文件（Unix 风格权限）
 EXECUTABLE_FILES = {"start-manager.command"}
@@ -59,7 +58,7 @@ def build_zip(platform, version):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="打包三平台 Release 压缩包")
+    parser = argparse.ArgumentParser(description="打包 Release 压缩包（windows / unix）")
     parser.add_argument("--version", default="v0.1.0",
                         help="版本号（默认 v0.1.0；应与 git 标签一致）")
     parser.add_argument("--platform", default="all",

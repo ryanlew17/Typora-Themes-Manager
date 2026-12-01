@@ -5,18 +5,18 @@
 用法（在项目根目录，需先生成 dist/ 下的压缩包）:
   python tools/smoke_test_release.py [--version v0.1.0] [--keep]
 
-对每个平台包依次执行:
+对每个平台包（windows / unix）依次执行:
   1. 沙盒解压 —— 解压到独立临时目录，检查单一顶层目录与文件结构
      （必需文件齐全，且无 .git / AGENTS.md / repos / repos.json / __pycache__ /
      .zcode / dist / tools 等开发与运行数据）
-  2. zip 元数据 —— 条目名纯 ASCII（防平台解压器乱码）；macos/linux 包的
+  2. zip 元数据 —— 条目名纯 ASCII（防平台解压器乱码）；unix 包的
      start-manager.command 必须带 0755 权限位（Windows 解压不恢复权限属预期，
      验证的是包内位，macOS/Linux 解压工具据此恢复）；windows 包的
      start-manager.bat 必须为纯 ASCII + CRLF（cmd 在任意代码页下可正确解析）
   3. CLI 冷启动 —— 以隔离的 APPDATA/HOME 在解压副本上运行子进程，模拟新用户:
      --lang en-US --help / list（应报 0 repositories）/ zh-CN list（中文输出）；
      且 list 后不产生 repos.json（只读命令零写入）
-  4. bash 语法检查（环境有 bash 时，对 macos/linux 包）: bash -n start-manager.command
+  4. bash 语法检查（环境有 bash 时，对 unix 包）: bash -n start-manager.command
 """
 
 import argparse
@@ -35,8 +35,7 @@ DIST = ROOT / "dist"
 EXPECTED = {  # 各平台包的必备文件（相对顶层目录）
     "common": ["theme_manager.py", "ui.html", "README.md", "README.zh-CN.md", "LICENSE"],
     "windows": ["start-manager.bat"],
-    "macos": ["start-manager.command"],
-    "linux": ["start-manager.command"],
+    "unix": ["start-manager.command"],  # macOS / Linux 通用
 }
 FORBIDDEN = [".git", ".zcode", "__pycache__", "dist", "tools", "repos", "repos.json",
              "AGENTS.md", ".gitignore"]
@@ -64,7 +63,7 @@ def check_zip_meta(zip_path, platform):
     infos = zf.infolist()
     check(all(all(ord(c) < 128 for c in zi.filename) for zi in infos),
           "zip 条目名纯 ASCII")
-    if platform in ("macos", "linux"):
+    if platform == "unix":
         zi = next(i for i in infos if i.filename.endswith("start-manager.command"))
         mode = (zi.external_attr >> 16) & 0o777
         check(mode == 0o755, "start-manager.command 带可执行位", "mode=%04o" % mode)
@@ -124,8 +123,8 @@ def test_package(zip_path, platform, version, keep):
         check(rc == 0, "--lang zh-CN list 退出码 0")
         check(not (top / "repos.json").exists(), "list 只读，未生成 repos.json")
 
-        # bash 语法检查（macos/linux 包；环境有 bash 才执行）
-        if platform in ("macos", "linux"):
+        # bash 语法检查（unix 包；环境有 bash 才执行）
+        if platform == "unix":
             bash = shutil.which("bash")
             if bash:
                 proc = subprocess.run([bash, "-n", str(top / "start-manager.command")],
