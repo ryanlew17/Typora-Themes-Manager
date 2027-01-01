@@ -4,6 +4,7 @@ import http.client
 import http.server
 import io
 import json
+import os
 import tarfile
 import tempfile
 import threading
@@ -123,6 +124,86 @@ class DownloadSecurityTests(unittest.TestCase):
                 dest, new3 = tm.download_asset(reupload, dest_dir, log=quiet)
             self.assertTrue(new3)
             self.assertEqual(dest.read_bytes(), payload_v2)
+
+
+class GitHubAuthTests(unittest.TestCase):
+    """GitHub 凭据：默认使用本地 GITHUB_TOKEN / GH_TOKEN，且不发给非 GitHub 主机。"""
+
+    def env_with(self, **values):
+        env = {k: v for k, v in os.environ.items()
+               if k not in tm.GITHUB_TOKEN_ENVS}
+        env.update(values)
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def api_request(self, **values):
+        payload = json.dumps({"tag_name": "v1", "assets": []}).encode("utf-8")
+        with self.env_with(**values), mock.patch.object(
+                tm.urllib.request, "urlopen",
+                return_value=response(payload, {"ETag": 'W/"1"'})) as fetch:
+            data, etag = tm._api_get_json(tm.github_api_url("example/sample"))
+        self.assertEqual(data["tag_name"], "v1")
+        self.assertEqual(etag, 'W/"1"')
+        return fetch.call_args[0][0]
+
+    def test_api_uses_github_token_from_environment(self):
+        req = self.api_request(GITHUB_TOKEN="  local-token\n")
+        self.assertEqual(req.headers.get("Authorization"), "Bearer local-token")
+
+    def test_gh_token_is_fallback_when_github_token_is_absent_or_blank(self):
+        for values in ({"GH_TOKEN": " gh-token "},
+                       {"GITHUB_TOKEN": "", "GH_TOKEN": "gh-token"},
+                       {"GITHUB_TOKEN": "   ", "GH_TOKEN": "gh-token"}):
+            with self.subTest(values=values):
+                req = self.api_request(**values)
+                self.assertEqual(req.headers.get("Authorization"), "Bearer gh-token")
+
+    def test_github_token_takes_precedence_over_gh_token(self):
+        req = self.api_request(GITHUB_TOKEN="primary", GH_TOKEN="secondary")
+        self.assertEqual(req.headers.get("Authorization"), "Bearer primary")
+
+    def test_no_token_means_no_authorization_header(self):
+        for values in ({}, {"GITHUB_TOKEN": ""}, {"GITHUB_TOKEN": "   "}):
+            with self.subTest(values=values):
+                req = self.api_request(**values)
+                self.assertNotIn("Authorization", req.headers)
+                self.assertIsNone(req.get_header("Authorization"))
+
+    def test_invalid_header_characters_are_not_sent(self):
+        req = self.api_request(GITHUB_TOKEN="bad\nvalue")
+        self.assertIsNone(req.get_header("Authorization"))
+
+    def test_token_is_not_sent_to_non_github_hosts(self):
+        with self.env_with(GITHUB_TOKEN="local-token"), mock.patch.object(
+                tm.urllib.request, "urlopen", return_value=response(b"css")) as fetch:
+            self.assertEqual(tm.download_bytes("https://example.com/theme.css"), b"css")
+        req = fetch.call_args[0][0]
+        self.assertIsNone(req.get_header("Authorization"))
+
+    def test_github_asset_download_carries_token_without_forwarding_on_redirect(self):
+        payload = zip_bytes({"theme.css": "body {}"})
+        asset = {"name": "theme.zip", "size": len(payload),
+                 "browser_download_url":
+                     "https://github.com/example/sample/releases/download/v1/theme.zip"}
+        with tempfile.TemporaryDirectory() as tmp, \
+                self.env_with(GITHUB_TOKEN="local-token"), \
+                mock.patch.object(tm.urllib.request, "urlopen",
+                                  return_value=response(payload)) as fetch:
+            dest, downloaded = tm.download_asset(asset, Path(tmp) / "v1", log=quiet)
+            self.assertTrue(downloaded)
+            self.assertEqual(dest.read_bytes(), payload)
+        req = fetch.call_args[0][0]
+        self.assertEqual(req.get_header("Authorization"), "Bearer local-token")
+        # 凭据是 unredirected header：跟随重定向时不会带给其它主机
+        self.assertNotIn("Authorization", req.headers)
+
+    def test_raw_file_download_carries_token(self):
+        url = "https://raw.githubusercontent.com/example/sample/main/theme.css"
+        with self.env_with(GITHUB_TOKEN="local-token"), mock.patch.object(
+                tm.urllib.request, "urlopen", return_value=response(b"css")) as fetch:
+            self.assertEqual(tm.download_bytes(url), b"css")
+        req = fetch.call_args[0][0]
+        self.assertEqual(req.get_header("Authorization"), "Bearer local-token")
+        self.assertNotIn("Authorization", req.headers)
 
 
 class InstallSecurityTests(unittest.TestCase):

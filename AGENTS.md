@@ -103,6 +103,7 @@ python tools/smoke_test_release.py --version vX.Y.Z   # 发版前必跑
 
 ## GitHub 网络层
 
+- **本地凭据默认启用**：`GITHUB_TOKEN`（缺失/纯空白时回退 `GH_TOKEN`，去首尾空白、拒绝含换行或非 ASCII 的值）自动以 `Authorization: Bearer …` 附在 GitHub 主机（`api.github.com` / `github.com` / `raw.githubusercontent.com`）的请求上；匿名 60 次/小时 → 认证 5000 次/小时。非 GitHub 主机绝不附凭据；API 请求直接加头，下载/重定向/HEAD 走 `add_unredirected_header`，避免跳转时把 token 带给其它主机。
 - API 带 **ETag 条件请求**（304 不消耗匿名配额、复用 latest.json 投影）+ gzip；超时常量集中在文件头部。ETag 复用条件：tag + 任一资产（压缩包或 loose_assets）。
 - **无 release**：API/重定向 404 → `fetch_latest_release` 返回 `no_release=True`（不报错），check/install 降级源码树。
 - **源码树**：`/repos/<slug>` 取默认分支（失败回退 main）→ `/git/trees/<branch>?recursive=1`（blob sha 即内容哈希；truncated 仅告警）；文件本体走 raw.githubusercontent.com（`download_bytes`，不走 API 配额）。
@@ -117,7 +118,7 @@ python tools/smoke_test_release.py --version vX.Y.Z   # 发版前必跑
 
 ## 已知坑
 
-- GitHub 匿名限流 60 次/小时，本机常 403——**被限流时条件请求同样 403**（304 只在配额窗口内生效），降级链接管，报告注明元数据来源。
+- GitHub 未配置 token 时匿名限流 60 次/小时，本机常 403——**被限流时条件请求同样 403**（304 只在配额窗口内生效），降级链接管，报告注明元数据来源。本地配置 `GITHUB_TOKEN`（或 `GH_TOKEN`）后默认走认证请求，不再匿名限流。
 - 多压缩包未配 asset_re 时 pick_asset 直接报错（不猜）；只有「压缩包全部为不支持格式」才提示并继续降级。
 - zip/tar 统一走 `ArchiveReader` 适配器（entries/read/test），新代码勿直接开 zipfile/tarfile；文本读取见 `read_bytes_text`（BOM → utf-8 → gbk）。
 - 清单用「剥离单一顶层目录后的逻辑路径」；散文件/源码树组装的 package.zip 无顶层目录（top_name=None）。

@@ -92,6 +92,13 @@ REDIRECT_TIMEOUT = 15
 HEAD_TIMEOUT = 10
 DOWNLOAD_TIMEOUT = 120
 
+# GitHub 凭据：默认读取本地环境变量，优先 GITHUB_TOKEN，其次 GH_TOKEN。
+# 认证后 API 配额从匿名 60 次/小时提升到 5000 次/小时；凭据只发给 GitHub 主机。
+GITHUB_TOKEN_ENVS = ("GITHUB_TOKEN", "GH_TOKEN")
+GITHUB_AUTH_HOSTS = frozenset({
+    "api.github.com", "github.com", "raw.githubusercontent.com",
+})
+
 EXIT_OK = 0
 EXIT_DOWNLOAD = 1
 EXIT_SECURITY = 2
@@ -1209,6 +1216,32 @@ def raw_file_url(s, branch, path):
         s, urllib.parse.quote(branch), urllib.parse.quote(path))
 
 
+def github_token():
+    """读取本地已配置的 GitHub token（GITHUB_TOKEN 优先，回退 GH_TOKEN）。
+    去除首尾空白；含换行/非 ASCII 的值视为无效，避免损坏 HTTP 头。"""
+    for name in GITHUB_TOKEN_ENVS:
+        value = (os.environ.get(name) or "").strip()
+        if value and all(32 <= ord(ch) < 127 for ch in value):
+            return value
+    return ""
+
+
+def _github_request(url, headers=None, method=None, unredirected_auth=False):
+    """构造请求：仅当目标主机属于 GitHub 时附加本地 token。
+    下载类请求用 add_unredirected_header，避免跟随重定向把凭据带给其它主机。"""
+    req = urllib.request.Request(url, headers=dict(headers or {}), method=method)
+    token = github_token()
+    if token:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        if host in GITHUB_AUTH_HOSTS:
+            auth = "Bearer %s" % token
+            if unredirected_auth:
+                req.add_unredirected_header("Authorization", auth)
+            else:
+                req.add_header("Authorization", auth)
+    return req
+
+
 def fetch_default_branch(cfg):
     """查询仓库默认分支（git-tree 来源与手动匹配用；失败时回退 main）。"""
     try:
@@ -1250,7 +1283,8 @@ def fetch_git_tree(cfg, branch, log=print, etag=""):
 
 def download_bytes(url, timeout=DOWNLOAD_TIMEOUT):
     """小文件整读（源码树 raw 文件、release 附件散文件的下载）。"""
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    req = _github_request(url, headers={"User-Agent": USER_AGENT},
+                          unredirected_auth=True)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
@@ -1274,7 +1308,8 @@ def github_download_url(s, tag, name):
 
 
 def url_exists(url):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method="HEAD")
+    req = _github_request(url, headers={"User-Agent": USER_AGENT},
+                          method="HEAD", unredirected_auth=True)
     try:
         with urllib.request.urlopen(req, timeout=HEAD_TIMEOUT) as resp:
             return resp.status == 200
@@ -1284,7 +1319,9 @@ def url_exists(url):
 
 def resolve_latest_tag_by_redirect(s):
     """免 API 降级方案: releases/latest 会 302 到 /releases/tag/<tag>。"""
-    req = urllib.request.Request(github_latest_page(s), headers={"User-Agent": USER_AGENT})
+    req = _github_request(github_latest_page(s),
+                          headers={"User-Agent": USER_AGENT},
+                          unredirected_auth=True)
     with urllib.request.urlopen(req, timeout=REDIRECT_TIMEOUT) as resp:
         final = resp.geturl()
     m = re.search(r"/releases/tag/([^/?#]+)$", final)
@@ -1296,12 +1333,13 @@ def resolve_latest_tag_by_redirect(s):
 def _api_get_json(url, etag=""):
     """GET JSON：gzip 压缩传输 + 可选 If-None-Match 条件请求。
     返回 (数据, 新 etag)；304 且携带 etag 时数据为 None（复用调用方缓存，
-    且条件请求命中时不消耗 GitHub 匿名配额）。"""
+    且条件请求命中时不消耗 GitHub 配额）。本地 GITHUB_TOKEN/GH_TOKEN
+    默认随请求发送，避免匿名 60 次/小时的限流。"""
     headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json",
                "Accept-Encoding": "gzip"}
     if etag:
         headers["If-None-Match"] = etag
-    req = urllib.request.Request(url, headers=headers)
+    req = _github_request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=API_TIMEOUT) as resp:
             new_etag = resp.headers.get("ETag") or ""
@@ -1593,8 +1631,9 @@ def download_asset(asset, dest_dir, log=print):
         # 无侧车或元数据变化（上游重传资产）：不能确定本地缓存仍代表当前内容
 
     tmp = dest_dir / (name + ".part")
-    req = urllib.request.Request(asset["browser_download_url"],
-                                 headers={"User-Agent": USER_AGENT})
+    req = _github_request(asset["browser_download_url"],
+                          headers={"User-Agent": USER_AGENT},
+                          unredirected_auth=True)
     with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp, open(tmp, "wb") as f:
         total = 0
         last = 0

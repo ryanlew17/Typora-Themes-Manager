@@ -42,6 +42,10 @@ python theme_manager.py reset-config    # 恢复默认设置（先备份 repos.j
 
 全部选项见 `--help`（`--mode clean`、`--update-manifest`、`--scan-scope`、`--lang` 等）。退出码：`0` 成功 · `1` 下载/查询失败 · `2` 安全检查不通过（压缩包损坏或路径穿越） · `3` 安装失败 · `4` 清单不一致 · `5` 暂停，等待你的确认。
 
+### GitHub 限流
+
+程序会自动使用本地环境变量 `GITHUB_TOKEN`（未设置或为空白时回退 `GH_TOKEN`）发起 GitHub 请求，无需修改配置。认证后 GitHub API 配额为每小时 5000 次（匿名仅 60 次），可避免常见的 `403 rate limit exceeded`。请把它配置在启动环境或 shell 配置中（例如 `~/.zshrc` 里的 `export GITHUB_TOKEN=...`）；token 只会发送给 GitHub 主机，不会发给主题的其它远程主机。未配置 token 时仍会走限流降级链，但部分 release 资产可能无法解析。
+
 ### 安全性
 
 - 安装包内的脚本和可执行文件一律不运行、不安装。

@@ -42,6 +42,10 @@ python theme_manager.py reset-config    # restore default settings (backs up rep
 
 `--help` lists all options (`--mode clean`, `--update-manifest`, `--scan-scope`, `--lang`, …). Exit codes: `0` success · `1` download/query failure · `2` security scan failed (corrupted archive or path traversal) · `3` install failed · `4` manifest mismatch · `5` paused, waiting for your confirmation.
 
+### GitHub rate limits
+
+The program automatically uses a local `GITHUB_TOKEN` environment variable (falling back to `GH_TOKEN` when it is unset or blank) for GitHub requests — no configuration change needed. Authenticated GitHub API quota is 5000 requests per hour versus 60 anonymous, avoiding the common `403 rate limit exceeded`. Set it in your launch environment or shell profile (for example `export GITHUB_TOKEN=...` in `~/.zshrc`); the token is only sent to GitHub hosts, never to other remote hosts referenced by a theme. Without a token the rate-limit fallback chain still runs, but some release assets may not be resolvable.
+
 ### Safety
 
 - Scripts and executables inside a package are never run or installed.
